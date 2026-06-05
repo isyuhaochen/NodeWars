@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>NodeWars</title>
+  <link rel="icon" href="assets/logo.svg" type="image/svg+xml" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div id="app">
+    <header id="topbar">
+      <div class="brand">
+        <img src="assets/logo.svg" alt="NodeWars 标识" />
+        <span class="brand-text">NodeWars</span>
+      </div>
+      <div class="timer" id="timer">0:00</div>
+    </header>
+
+    <div id="play-area">
+      <div id="stage">
+        <canvas id="game"></canvas>
+
+        <!-- Settings / start screen -->
+        <div id="settings" class="screen">
+          <div class="panel settings-panel">
+            <h1 class="brand brand-large">
+              <img src="assets/logo.svg" alt="NodeWars 标识" />
+              <span class="brand-text">NodeWars</span>
+            </h1>
+            <p class="sub">占领所有敌方城池。开始前可以调整对局参数。</p>
+
+          <div class="setting">
+            <label>城池数量 <span class="val" id="castleCountVal">24</span></label>
+            <input type="range" id="setCastles" min="6" max="200" step="1" value="24" />
+          </div>
+
+          <div class="setting">
+            <label>地图种子</label>
+            <div class="seed-row">
+              <input type="text" id="setSeed" placeholder="随机" autocomplete="off" spellcheck="false" />
+              <button id="rollSeed" type="button" title="随机种子">随机</button>
+            </div>
+          </div>
+
+          <div class="setting">
+            <label>敌方数量</label>
+            <div class="seg" id="setEnemies">
+              <button data-v="1">1</button>
+              <button data-v="2">2</button>
+              <button data-v="3" class="active">3</button>
+            </div>
+          </div>
+
+          <div class="setting players-setting">
+            <label>控制方</label>
+            <div class="controller-grid">
+              <div class="controller-row" data-faction="player">
+                <span>蓝方</span>
+                <div class="seg controller-seg" id="ctrl-player">
+                  <button data-v="human">玩家</button>
+                  <button data-v="ai" class="active">AI</button>
+                </div>
+                <select id="ai-player" class="mini-select">
+                  <option value="strategic">战略</option>
+                  <option value="greedy">贪心</option>
+                </select>
+                <select id="team-player" class="team-select">
+                  <option value="1">队伍1</option>
+                  <option value="2">队伍2</option>
+                  <option value="3">队伍3</option>
+                  <option value="4">队伍4</option>
+                </select>
+              </div>
+              <div class="controller-row" data-faction="enemy">
+                <span>红方</span>
+                <div class="seg controller-seg" id="ctrl-enemy">
+                  <button data-v="human">玩家</button>
+                  <button data-v="ai" class="active">AI</button>
+                </div>
+                <select id="ai-enemy" class="mini-select">
+                  <option value="strategic">战略</option>
+                  <option value="greedy">贪心</option>
+                </select>
+                <select id="team-enemy" class="team-select">
+                  <option value="1">队伍1</option>
+                  <option value="2" selected>队伍2</option>
+                  <option value="3">队伍3</option>
+                  <option value="4">队伍4</option>
+                </select>
+              </div>
+              <div class="controller-row" data-faction="enemy2">
+                <span>紫方</span>
+                <div class="seg controller-seg" id="ctrl-enemy2">
+                  <button data-v="human">玩家</button>
+                  <button data-v="ai" class="active">AI</button>
+                </div>
+                <select id="ai-enemy2" class="mini-select">
+                  <option value="strategic">战略</option>
+                  <option value="greedy" selected>贪心</option>
+                </select>
+                <select id="team-enemy2" class="team-select">
+                  <option value="1">队伍1</option>
+                  <option value="2">队伍2</option>
+                  <option value="3" selected>队伍3</option>
+                  <option value="4">队伍4</option>
+                </select>
+              </div>
+              <div class="controller-row" data-faction="enemy3">
+                <span>琥珀方</span>
+                <div class="seg controller-seg" id="ctrl-enemy3">
+                  <button data-v="human">玩家</button>
+                  <button data-v="ai" class="active">AI</button>
+                </div>
+                <select id="ai-enemy3" class="mini-select">
+                  <option value="strategic">战略</option>
+                  <option value="greedy">贪心</option>
+                </select>
+                <select id="team-enemy3" class="team-select">
+                  <option value="1">队伍1</option>
+                  <option value="2">队伍2</option>
+                  <option value="3">队伍3</option>
+                  <option value="4" selected>队伍4</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          <div class="setting">
+            <label>攻击范围</label>
+            <div class="seg" id="setAttack">
+              <button data-v="sight">视野内</button>
+              <button data-v="adjacent" class="active">仅相邻</button>
+            </div>
+          </div>
+
+          <div class="setting">
+            <label>可见性</label>
+            <div class="seg" id="setVisibility">
+              <button data-v="full" class="active">全图可见</button>
+              <button data-v="fog">相邻迷雾</button>
+            </div>
+          </div>
+
+          <div class="setting">
+            <label>难度</label>
+            <div class="seg" id="setDifficulty">
+              <button data-v="easy">简单</button>
+              <button data-v="normal">普通</button>
+              <button data-v="hard" class="active">困难</button>
+            </div>
+          </div>
+          <div class="difficulty-note">
+            简单：出兵保守、间隔长。普通：均衡推进。困难：更早出兵、进攻更频繁。
+          </div>
+
+            <div class="settings-actions">
+              <button id="startGame" class="primary">开始游戏</button>
+              <button id="closeSettings" type="button">返回游戏</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- End-of-game result -->
+        <div id="overlay" class="screen hidden">
+          <div class="panel result-panel">
+            <h1 id="result">胜利！</h1>
+            <p id="resultSub"></p>
+            <div id="resultStats" class="result-stats"></div>
+            <div class="row">
+              <button id="playAgain" class="primary">再来一局</button>
+              <button id="changeSettings">设置</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <aside id="sideStats">
+        <div class="chips" id="chips"></div>
+        <div class="side-panel" id="spectatorPanel"></div>
+        <div class="side-panel" id="inspectPanel"></div>
+        <div class="side-panel" id="legendPanel"></div>
+        <div class="side-panel" id="eventsPanel"></div>
+      </aside>
+    </div>
+
+    <footer id="controls">
+      <div class="ratios">
+        <span class="lbl">出兵</span>
+        <button class="ratio-btn" data-ratio="0.25">25%</button>
+        <button class="ratio-btn" data-ratio="0.5">50%</button>
+        <button class="ratio-btn" data-ratio="1">100%</button>
+      </div>
+      <button id="upgradeBtn">升级</button>
+      <button id="pauseBtn">暂停</button>
+      <div class="speed">
+        <span class="lbl">速度</span>
+        <button class="speed-btn" data-speed="0.5">0.5x</button>
+        <button class="speed-btn active" data-speed="1">1x</button>
+        <button class="speed-btn" data-speed="1.5">1.5x</button>
+        <button class="speed-btn" data-speed="2">2x</button>
+      </div>
+      <div class="hint">
+        点击己方城池再点目标，或直接拖拽派兵。
+        &nbsp;·&nbsp; <kbd>1</kbd>/<kbd>2</kbd>/<kbd>3</kbd> 比例，<kbd>U</kbd> 升级，<kbd>Space</kbd> 暂停，<kbd>R</kbd> 重开。
+      </div>
+      <button id="settingsBtn">⚙ 设置</button>
+      <button id="restart">重开</button>
+    </footer>
+  </div>
+
+  <script defer src="js/config.js"></script>
+  <script defer src="js/core/rng.js"></script>
+  <script defer src="js/core/state.js"></script>
+  <script defer src="js/core/entities.js"></script>
+  <script defer src="js/core/map.js"></script>
+  <script defer src="js/core/simulation.js"></script>
+  <script defer src="js/ai/common.js"></script>
+  <script defer src="js/ai/strategies/greedy.js"></script>
+  <script defer src="js/ai/strategies/strategic.js"></script>
+  <script defer src="js/ai/director.js"></script>
+  <script defer src="js/renderer.js"></script>
+  <script defer src="js/ui.js"></script>
+  <script defer src="js/input.js"></script>
+  <script defer src="js/main.js"></script>
+</body>
+</html>

@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="NodeWars">
+  <defs>
+    <linearGradient id="b" x1="12" y1="8" x2="52" y2="56" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#47b6ff"/>
+      <stop offset="0.55" stop-color="#2f9fff"/>
+      <stop offset="1" stop-color="#9b63ff"/>
+    </linearGradient>
+    <linearGradient id="r" x1="8" y1="52" x2="54" y2="12" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#b99a61"/>
+      <stop offset="1" stop-color="#f0dfb7"/>
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="56" height="56" rx="14" fill="#101722"/>
+  <path d="M15 43c9-13 21-23 35-28" fill="none" stroke="url(#r)" stroke-width="5" stroke-linecap="round"/>
+  <path d="M14 18c12 5 23 14 34 27" fill="none" stroke="#263545" stroke-width="5" stroke-linecap="round"/>
+  <circle cx="16" cy="43" r="7" fill="#172433" stroke="#8fd4ff" stroke-width="3"/>
+  <circle cx="49" cy="15" r="7" fill="#301b24" stroke="#e64a3e" stroke-width="3"/>
+  <path d="M32 15l15 8v12c0 10-6 17-15 21-9-4-15-11-15-21V23l15-8z" fill="url(#b)" stroke="#e8f6ff" stroke-width="2"/>
+  <path d="M24 34h16M28 27v17M36 27v17" stroke="#0b2034" stroke-width="3" stroke-linecap="round"/>
+</svg>
