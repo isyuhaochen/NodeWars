@@ -14,7 +14,12 @@
     resultSub: document.getElementById("resultSub"),
     resultStats: document.getElementById("resultStats"),
     pauseBtn: document.getElementById("pauseBtn"),
+    mapActions: document.getElementById("mapActions"),
     upgradeBtn: document.getElementById("upgradeBtn"),
+    gatherBtn: document.getElementById("gatherBtn"),
+    shieldBtn: document.getElementById("shieldBtn"),
+    cavalryBtn: document.getElementById("cavalryBtn"),
+    archerBtn: document.getElementById("archerBtn"),
     closeSettings: document.getElementById("closeSettings"),
     spectatorPanel: document.getElementById("spectatorPanel"),
     inspectPanel: document.getElementById("inspectPanel"),
@@ -23,6 +28,17 @@
   };
 
   const chipEls = new Map();
+  const htmlCache = new WeakMap();
+
+  function setHTML(node, html) {
+    if (!node || htmlCache.get(node) === html) return;
+    node.innerHTML = html;
+    htmlCache.set(node, html);
+  }
+
+  function setText(node, text) {
+    if (node && node.textContent !== text) node.textContent = text;
+  }
 
   function chipForFaction(faction) {
     let chip = chipEls.get(faction);
@@ -58,6 +74,46 @@
     });
   }
 
+  function selectedHumanCastles() {
+    const group = (game.selectedGroup || []).filter((c) => c && NW.isHumanFaction(c.owner));
+    if (group.length) return group;
+    return game.selected && NW.isHumanFaction(game.selected.owner) ? [game.selected] : [];
+  }
+
+  function productionKey(castle) {
+    const mix = NW.normalizeMix(castle && castle.productionMix);
+    return NW.UNIT_KEYS.reduce((best, key) => mix[key] > mix[best] ? key : best, "shield");
+  }
+
+  function setProduction(type) {
+    const castles = selectedHumanCastles();
+    if (!castles.length) return;
+    const mix = {};
+    mix[type] = 1;
+    for (const castle of castles) castle.productionMix = NW.normalizeMix(mix);
+    if (NW.syncDOM) NW.syncDOM();
+  }
+
+  function positionMapActions(target) {
+    if (!el.mapActions) return;
+    if (!target || game.status !== "playing" || !NW.worldToScreen) {
+      el.mapActions.classList.add("hidden");
+      return;
+    }
+    const canvas = NW.canvas;
+    const stage = canvas.parentElement;
+    const canvasRect = canvas.getBoundingClientRect();
+    const stageRect = stage.getBoundingClientRect();
+    const p = NW.worldToScreen(target.x, target.y);
+    const sx = canvasRect.width / CONFIG.W;
+    const sy = canvasRect.height / CONFIG.H;
+    const left = canvasRect.left - stageRect.left + p.x * sx;
+    const top = canvasRect.top - stageRect.top + (p.y - target.radius - 18) * sy;
+    el.mapActions.style.left = `${Math.round(left)}px`;
+    el.mapActions.style.top = `${Math.max(8, Math.round(top))}px`;
+    el.mapActions.classList.remove("hidden");
+  }
+
   function segValue(id) {
     const active = document.querySelector(`#${id} .active`);
     return active ? active.dataset.v : null;
@@ -80,6 +136,7 @@
     game.settings.attackRange = segValue("setAttack");
     game.settings.visibility = segValue("setVisibility");
     game.settings.difficulty = segValue("setDifficulty");
+    game.settings.spawnMode = segValue("setSpawnMode") || "edge";
     game.settings.controllers = {
       player: segValue("ctrl-player") || "human",
       enemy: segValue("ctrl-enemy") || "ai",
@@ -123,6 +180,7 @@
     setSegValue("setAttack", game.settings.attackRange);
     setSegValue("setVisibility", game.settings.visibility);
     setSegValue("setDifficulty", game.settings.difficulty);
+    setSegValue("setSpawnMode", game.settings.spawnMode || "edge");
     setSegValue("ctrl-player", game.settings.controllers.player);
     setSegValue("ctrl-enemy", game.settings.controllers.enemy);
     setSegValue("ctrl-enemy2", game.settings.controllers.enemy2);
@@ -173,8 +231,17 @@
     el.upgradeBtn.addEventListener("click", () => {
       if (game.selected && NW.isHumanFaction(game.selected.owner)) {
         NW.upgradeCastle(game.selected, game.selected.owner);
+        if (NW.syncDOM) NW.syncDOM();
       }
     });
+    el.gatherBtn.addEventListener("click", () => {
+      if (game.selected && NW.isHumanFaction(game.selected.owner) && NW.gatherToCastle) {
+        NW.gatherToCastle(game.selected, game.selected.owner);
+      }
+    });
+    el.shieldBtn.addEventListener("click", () => setProduction("shield"));
+    el.cavalryBtn.addEventListener("click", () => setProduction("cavalry"));
+    el.archerBtn.addEventListener("click", () => setProduction("archer"));
     document.getElementById("restart").addEventListener("click", () => {
       if (game.status !== "menu") NW.resetGame();
     });
@@ -206,18 +273,19 @@
         <td>${Math.floor(s.produced || 0)}</td>
         <td>${Math.floor(s.sent || 0)}</td>
         <td>${Math.floor(s.killed || 0)}</td>
+        <td>${Math.floor(s.merit || 0)}</td>
         <td>${Math.floor(s.lost || 0)}</td>
         <td>${Math.floor(s.captures || 0)}</td>
         <td>${Math.floor(s.upgrades || 0)}</td>
       </tr>`;
     }).join("");
 
-    el.resultStats.innerHTML = `<table>
+    setHTML(el.resultStats, `<table>
       <thead><tr>
-        <th>阵营</th><th>城池</th><th>兵力</th><th>产兵</th><th>派兵</th><th>击杀</th><th>损失</th><th>占领</th><th>升级</th>
+        <th>阵营</th><th>城池</th><th>兵力</th><th>产兵</th><th>派兵</th><th>击杀</th><th>战功</th><th>损失</th><th>占领</th><th>升级</th>
       </tr></thead>
       <tbody>${rows}</tbody>
-    </table>`;
+    </table>`);
   }
 
   function siteSummary(castle) {
@@ -230,7 +298,6 @@
     if (site.sight) bits.push("视野 +1");
     if (site.deploy) bits.push(`出兵 +${Math.round(site.deploy * 100)}%`);
     if (site.aura) bits.push(`补给 +${site.aura}/秒`);
-    if (site.upgradeDiscount) bits.push(`升级 -${Math.round(site.upgradeDiscount * 100)}%`);
     return bits.join(" · ");
   }
 
@@ -242,6 +309,10 @@
     if (value === "easy") return "简单";
     if (value === "hard") return "困难";
     return "普通";
+  }
+
+  function spawnModeLabel(value) {
+    return value === "random" ? "随机出生" : "边缘出生";
   }
 
   function teamSuffix(faction) {
@@ -264,11 +335,11 @@
       return { f, team: NW.teamOf(f), totals, stats, score };
     }).sort((a, b) => b.score - a.score);
     const leader = rows[0];
-    el.spectatorPanel.innerHTML = `<h3>战局</h3>
+    setHTML(el.spectatorPanel, `<h3>战局</h3>
       <div class="side-kv"><span>领先</span><b style="color:${NW.factionMeta(leader.f).primary}">${NW.factionResultLabel(leader.f)}${teamSuffix(leader.f)}</b></div>
-      <div class="side-kv"><span>模式</span><b>${modeLabel(game.settings.attackRange)} · ${difficultyLabel(game.settings.difficulty)}</b></div>
+      <div class="side-kv"><span>模式</span><b>${modeLabel(game.settings.attackRange)} · ${difficultyLabel(game.settings.difficulty)} · ${spawnModeLabel(game.settings.spawnMode)}</b></div>
       <div class="side-kv"><span>速度</span><b>${game.paused ? "已暂停" : game.speed + "x"}</b></div>
-      <div class="mini-ranks">${rows.map((r, i) => `<div><span>${i + 1}. ${NW.factionResultLabel(r.f)}${teamSuffix(r.f)}</span><b>${r.totals.castles} 城 ${r.totals.troops} 兵</b></div>`).join("")}</div>`;
+      <div class="mini-ranks">${rows.map((r, i) => `<div><span>${i + 1}. ${NW.factionResultLabel(r.f)}${teamSuffix(r.f)}</span><b>${r.totals.castles} 城 ${r.totals.troops} 兵</b></div>`).join("")}</div>`);
   }
 
   function renderInspectPanel() {
@@ -276,35 +347,48 @@
     const c = game.inspectCastle || game.selected || game.mouse.over;
     if (!c) {
       const group = game.selectedGroup && game.selectedGroup.length ? `已选择 ${game.selectedGroup.length} 座城池` : "选择或悬停一座城池";
-      el.inspectPanel.innerHTML = `<h3>城池</h3><p class="side-empty">${group}</p>`;
+      setHTML(el.inspectPanel, `<h3>城池</h3><p class="side-empty">${group}</p>`);
       return;
     }
     const meta = NW.factionMeta(c.owner);
     const incoming = NW.incomingTroops(c);
     const hostile = c.owner !== "neutral" ? NW.hostileIncomingTroops(c, c.owner) : 0;
-    const cost = c.level < 3 ? NW.upgradeCost(c) : null;
-    const pct = cost ? Math.min(100, Math.floor((c.troops / cost) * 100)) : 100;
-    el.inspectPanel.innerHTML = `<h3>城池 ${c.id + 1}</h3>
+    const maxLevel = CONFIG.maxCastleLevel || 4;
+    const ownerStats = game.stats[c.owner] || {};
+    const ownerMerit = Math.floor(ownerStats.merit || 0);
+    const cost = c.level < maxLevel ? NW.upgradeCost(c) : null;
+    const pct = cost ? Math.min(100, Math.floor((ownerMerit / cost) * 100)) : 100;
+    const mix = NW.normalizeMix(c.productionMix);
+    const mixText = NW.UNIT_KEYS
+      .filter((key) => mix[key] > 0.01)
+      .map((key) => `${CONFIG.unitTypes[key].label}${Math.round(mix[key] * 100)}%`)
+      .join(" / ");
+    setHTML(el.inspectPanel, `<h3>城池 ${c.id + 1}</h3>
       <div class="side-kv"><span>归属</span><b style="color:${meta.primary}">${NW.factionResultLabel(c.owner)}</b></div>
       <div class="side-kv"><span>队伍</span><b>${c.owner === "neutral" ? "中立" : NW.teamLabel(NW.teamOf(c.owner))}</b></div>
-      <div class="side-kv"><span>等级</span><b>${c.level}/3</b></div>
-      <div class="side-kv"><span>兵力</span><b>${Math.floor(c.troops)} / ${c.maxTroops}</b></div>
+      <div class="side-kv"><span>等级</span><b>${c.level}/${maxLevel}</b></div>
+      <div class="side-kv"><span>驻军</span><b>${Math.floor(c.troops)}</b></div>
+      <div class="side-kv"><span>兵种</span><b>${NW.unitSummary(c.units) || "无"}</b></div>
+      <div class="side-kv"><span>驻军上限</span><b>无上限</b></div>
+      <div class="side-kv"><span>产兵停止线</span><b>${c.productionCap}</b></div>
       <div class="side-kv"><span>产兵</span><b>${c.owner === "neutral" ? "0" : c.production.toFixed(1) + "/秒"}</b></div>
+      <div class="side-kv"><span>生产</span><b>${c.owner === "neutral" ? "无" : mixText}</b></div>
+      ${c.owner !== "neutral" ? `<div class="side-kv"><span>战功</span><b>${ownerMerit}</b></div>` : ""}
       <div class="side-kv"><span>在途</span><b>${Math.floor(incoming)}${hostile ? " / 敌 -" + Math.floor(hostile) : ""}</b></div>
       <div class="side-kv"><span>据点</span><b>${siteSummary(c)}</b></div>
-      ${cost ? `<div class="upgrade-meter"><span style="width:${pct}%"></span></div><p class="side-empty">升级消耗 ${cost}</p>` : `<p class="side-empty">已满级</p>`}`;
+      ${cost ? `<div class="upgrade-meter"><span style="width:${pct}%"></span></div><p class="side-empty">升级消耗 ${cost} 战功</p>` : `<p class="side-empty">已满级</p>`}`);
   }
 
   function renderEventsPanel() {
     if (!el.eventsPanel) return;
     const events = game.events.slice(-6).reverse();
-    el.eventsPanel.innerHTML = `<h3>事件</h3>` + (events.length
+    setHTML(el.eventsPanel, `<h3>事件</h3>` + (events.length
       ? `<div class="event-list">${events.map((ev) => {
           const t = `${Math.floor(ev.time / 60)}:${String(Math.floor(ev.time % 60)).padStart(2, "0")}`;
           const col = ev.faction ? NW.factionMeta(ev.faction).primary : "var(--muted)";
           return `<div><b style="color:${col}">${t}</b><span>${ev.text}</span></div>`;
         }).join("")}</div>`
-      : `<p class="side-empty">暂无事件</p>`);
+      : `<p class="side-empty">暂无事件</p>`));
   }
 
   function renderLegendPanel() {
@@ -315,13 +399,13 @@
       watch: "扩大视野",
       barracks: "出兵更快",
       shrine: "相邻补给",
-      market: "升级更便宜",
+      market: "产兵容量",
     };
-    el.legendPanel.innerHTML = `<h3>据点标识</h3>
+    setHTML(el.legendPanel, `<h3>据点标识</h3>
       <div class="legend-list">${Object.keys(CONFIG.specialSites).map((id) => {
         const site = CONFIG.specialSites[id];
         return `<div><b class="site-icon site-${id}" style="--site-color:${site.color}"></b><span>${site.label}</span><em>${descriptions[id]}</em></div>`;
-      }).join("")}</div>`;
+      }).join("")}</div>`);
   }
 
   function syncDOM() {
@@ -337,10 +421,13 @@
     for (const faction of shownFactions) {
       const meta = NW.factionMeta(faction);
       const totals = NW.factionTotals(faction);
+      const stats = game.stats[faction] || {};
       const chip = chipForFaction(faction);
+      const hideTroops = fog && !NW.sameTeam(faction, viewerFaction);
       chip.root.classList.remove("hidden");
-      chip.label.textContent = NW.factionResultLabel(faction);
-      chip.value.textContent = `城池 ${totals.castles}  兵力 ${fog && faction !== viewerFaction ? hidden : totals.troops}`;
+      setText(chip.label, NW.factionResultLabel(faction));
+      const merit = faction === "neutral" || hideTroops ? hidden : Math.floor(stats.merit || 0);
+      setText(chip.value, `城池 ${totals.castles}  兵力 ${hideTroops ? hidden : totals.troops}  战功 ${merit}`);
       chip.root.style.setProperty("--chip-color", meta.primary);
     }
     renderSpectatorPanel();
@@ -349,16 +436,27 @@
     renderEventsPanel();
 
     const t = Math.floor(game.elapsed);
-    el.timer.textContent = `${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}`;
-    el.pauseBtn.textContent = game.paused ? "继续" : "暂停";
+    setText(el.timer, `${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}`);
+    setText(el.pauseBtn, game.paused ? "继续" : "暂停");
     el.pauseBtn.classList.toggle("active", game.paused);
-    const canUpgrade = game.selected && NW.isHumanFaction(game.selected.owner) && NW.canUpgradeCastle(game.selected, game.selected.owner);
+    const productionTargets = selectedHumanCastles();
+    const actionTarget = productionTargets[0] || null;
+    positionMapActions(actionTarget);
+
+    const canUpgrade = actionTarget && game.selected && NW.isHumanFaction(game.selected.owner) && NW.canUpgradeCastle(game.selected, game.selected.owner);
     el.upgradeBtn.disabled = !canUpgrade;
-    if (game.selected && NW.isHumanFaction(game.selected.owner) && game.selected.level < 3) {
-      el.upgradeBtn.textContent = `升级 ${NW.upgradeCost(game.selected)}`;
-    } else {
-      el.upgradeBtn.textContent = "升级";
-    }
+    const upgradeCost = game.selected ? NW.upgradeCost(game.selected) : 0;
+    el.upgradeBtn.title = canUpgrade ? `升级城池：${upgradeCost}战功` : "战功不足或已满级";
+    el.gatherBtn.disabled = !actionTarget;
+    const currentProduction = actionTarget ? productionKey(actionTarget) : null;
+    [
+      ["shield", el.shieldBtn],
+      ["cavalry", el.cavalryBtn],
+      ["archer", el.archerBtn],
+    ].forEach(([type, btn]) => {
+      btn.disabled = !actionTarget;
+      btn.classList.toggle("active", currentProduction === type);
+    });
 
     el.settings.classList.toggle("hidden", game.status !== "menu");
     el.closeSettings.style.display = game.hasStarted ? "" : "none";
@@ -371,14 +469,14 @@
       const winnerDetail = game.winnerTeam ? teamMembersLabel(game.winnerTeam) : game.winner ? NW.factionResultLabel(game.winner) : winner;
       el.result.style.color = winnerMeta ? winnerMeta.primary : "";
       if (game.status === "won") {
-        el.result.textContent = `${winner}胜利！`;
+        setText(el.result, `${winner}胜利！`);
         el.result.className = "win";
-        el.resultSub.textContent = `胜者：${winnerDetail}  ·  用时 ${el.timer.textContent}  ·  种子 ${game.settings.seed}`;
+        setText(el.resultSub, `胜者：${winnerDetail}  ·  用时 ${el.timer.textContent}  ·  种子 ${game.settings.seed}`);
         renderResultStats();
       } else {
-        el.result.textContent = game.winner ? `${winner}获胜` : "无人获胜";
+        setText(el.result, game.winner ? `${winner}获胜` : "无人获胜");
         el.result.className = "lose";
-        el.resultSub.textContent = `胜者：${winnerDetail}  ·  用时 ${el.timer.textContent}  ·  种子 ${game.settings.seed}`;
+        setText(el.resultSub, `胜者：${winnerDetail}  ·  用时 ${el.timer.textContent}  ·  种子 ${game.settings.seed}`);
         renderResultStats();
       }
     } else {

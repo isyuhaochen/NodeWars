@@ -109,6 +109,54 @@
     return best;
   }
 
+  function frontSteps(start, faction) {
+    if (A.adjacentHostileCount(start, faction) > 0) return 0;
+    const queue = [{ castle: start, steps: 0 }];
+    const seen = new Set([start.id]);
+
+    for (let qi = 0; qi < queue.length; qi++) {
+      const item = queue[qi];
+      if (item.steps >= 5) continue;
+      for (const id of item.castle.adj) {
+        if (seen.has(id)) continue;
+        const next = game.castles[id];
+        if (!next || !NW.sameTeam(next.owner, faction)) continue;
+        if (A.adjacentHostileCount(next, faction) > 0) return item.steps + 1;
+        seen.add(id);
+        queue.push({ castle: next, steps: item.steps + 1 });
+      }
+    }
+
+    return 99;
+  }
+
+  function chooseSupportTarget(source, faction) {
+    let best = null;
+    let bestScore = -Infinity;
+    const sourceFront = frontSteps(source, faction);
+
+    for (const target of A.ownedCastles(faction)) {
+      if (target === source || !NW.canAttack(source, target)) continue;
+
+      const targetFront = frontSteps(target, faction);
+      const movesForward = targetFront < sourceFront;
+      const pressure = threatScore(target, faction);
+      const front = A.adjacentHostileCount(target, faction);
+      if (!movesForward && front === 0 && pressure <= 0 && target.troops >= target.maxTroops * 0.9) continue;
+
+      const room = Math.max(0, target.maxTroops - target.troops);
+      const overStack = Math.max(0, target.troops - target.maxTroops);
+      const stackPenalty = Math.min(42, overStack * 0.16);
+      const score = (sourceFront - targetFront) * 80 + front * 70 + pressure * 5 + room * 0.6 - stackPenalty - A.routeDistance(source, target) * 0.025;
+      if (score > bestScore) {
+        bestScore = score;
+        best = target;
+      }
+    }
+
+    return bestScore > 0 ? best : null;
+  }
+
   function runStrategicAI(faction, params) {
     const owned = A.ownedCastles(faction).sort((a, b) => b.troops - a.troops);
     if (!owned.length) return 0;
@@ -131,13 +179,23 @@
       if (force < 1) continue;
 
       const target = chooseAttackTarget(source, faction, params, focus);
-      if (!target) continue;
+      const capped = source.troops >= source.maxTroops * 0.94;
+      if (!target) {
+        if (capped) {
+          const support = chooseSupportTarget(source, faction);
+          if (support && NW.sendArmy(source, support, Math.min(0.55, Math.max(0.38, params.ratio)))) orders++;
+        }
+        continue;
+      }
 
       const defense = A.effectiveDefense(target, faction);
       const committed = A.friendlyIncoming(target, faction);
+      const sendRatio = capped ? Math.max(params.ratio, 0.72) : params.ratio;
+      const sendForce = Math.floor(source.troops * sendRatio);
       const canPressure = force + committed > defense * 0.72;
-      if (canPressure || target.owner === "neutral" || game.simRng() < params.aggression) {
-        if (NW.sendArmy(source, target, params.ratio)) orders++;
+      const cappedPressure = capped && sendForce + committed > defense * 0.54;
+      if (canPressure || cappedPressure || target.owner === "neutral" || capped || game.simRng() < params.aggression) {
+        if (NW.sendArmy(source, target, sendRatio)) orders++;
       }
     }
 
@@ -148,6 +206,8 @@
     run: runStrategicAI,
     chooseFocusTarget,
     chooseReinforcementTarget,
+    chooseSupportTarget,
+    frontSteps,
     threatScore,
     targetScore,
   };

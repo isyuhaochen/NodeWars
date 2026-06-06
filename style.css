@@ -294,16 +294,76 @@ canvas {
   cursor: pointer;
 }
 
+.map-action-cluster {
+  position: absolute;
+  z-index: 4;
+  transform: translate(-50%, -100%);
+  display: flex;
+  gap: 7px;
+  padding: 6px;
+  border-radius: 999px;
+  background: rgba(12, 16, 22, 0.72);
+  border: 1px solid rgba(255,255,255,0.12);
+  box-shadow: 0 10px 26px rgba(0,0,0,0.36);
+  backdrop-filter: blur(4px);
+}
+.map-action-cluster.hidden { display: none; }
+.map-circle-btn {
+  width: 38px;
+  height: 38px;
+  min-width: 38px;
+  padding: 0;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: 14px;
+  font-weight: 800;
+  line-height: 1;
+  color: #edf6ff;
+  background: rgba(23, 31, 42, 0.96);
+  border: 1px solid rgba(122, 188, 255, 0.56);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.12);
+}
+.map-circle-btn:hover:not(:disabled),
+.map-circle-btn.active {
+  background: #2f9fff;
+  border-color: #9ed2ff;
+  color: #06101b;
+}
+.map-circle-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.map-upgrade-btn {
+  border-color: rgba(245, 204, 95, 0.78);
+  color: #ffe29a;
+}
+.map-upgrade-btn:hover:not(:disabled) {
+  background: #f0bd3a;
+  border-color: #ffe29a;
+  color: #191300;
+}
+.map-gather-btn {
+  border-color: rgba(95, 220, 165, 0.78);
+  color: #9af0c7;
+}
+.map-gather-btn:hover:not(:disabled) {
+  background: #39c889;
+  border-color: #a6f5ce;
+  color: #06150d;
+}
+
 /* ---------- Screens (settings + result) ---------- */
 .screen {
   position: absolute;
   inset: 0;
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: center;
   background: rgba(6, 9, 14, 0.74);
   backdrop-filter: blur(3px);
   padding: 16px;
+  overflow: auto;
 }
 .screen.hidden { display: none; }
 
@@ -353,10 +413,21 @@ canvas {
 /* ---------- Settings panel ---------- */
 .settings-panel {
   width: 440px;
-  max-height: calc(100vh - 112px);
+  max-height: calc(100% - 32px);
   overflow: auto;
   text-align: left;
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: #334050 transparent;
 }
+.settings-panel::-webkit-scrollbar { width: 8px; height: 8px; }
+.settings-panel::-webkit-scrollbar-track { background: transparent; }
+.settings-panel::-webkit-scrollbar-thumb {
+  background: #334050;
+  border-radius: 999px;
+  border: 2px solid var(--panel2);
+}
+.settings-panel::-webkit-scrollbar-thumb:hover { background: #435267; }
 .settings-panel h1 { text-align: center; }
 .setting {
   display: flex;

@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="style.css" />
+  <link rel="stylesheet" href="style.css?v=map-actions-4" />
 </head>
 <body>
   <div id="app">
@@ -23,6 +23,13 @@
     <div id="play-area">
       <div id="stage">
         <canvas id="game"></canvas>
+        <div id="mapActions" class="map-action-cluster hidden" aria-label="城池操作">
+          <button id="upgradeBtn" class="map-circle-btn map-upgrade-btn" title="升级城池" aria-label="升级城池">升</button>
+          <button id="gatherBtn" class="map-circle-btn map-gather-btn" title="从后方城池集结到这里" aria-label="集结兵力">集</button>
+          <button id="shieldBtn" class="map-circle-btn" title="生产盾兵" aria-label="生产盾兵">盾</button>
+          <button id="cavalryBtn" class="map-circle-btn" title="生产骑兵" aria-label="生产骑兵">骑</button>
+          <button id="archerBtn" class="map-circle-btn" title="生产弓箭兵" aria-label="生产弓箭兵">弓</button>
+        </div>
 
         <!-- Settings / start screen -->
         <div id="settings" class="screen">
@@ -34,8 +41,8 @@
             <p class="sub">占领所有敌方城池。开始前可以调整对局参数。</p>
 
           <div class="setting">
-            <label>城池数量 <span class="val" id="castleCountVal">24</span></label>
-            <input type="range" id="setCastles" min="6" max="200" step="1" value="24" />
+            <label>城池数量 <span class="val" id="castleCountVal">200</span></label>
+            <input type="range" id="setCastles" min="6" max="200" step="1" value="200" />
           </div>
 
           <div class="setting">
@@ -61,10 +68,12 @@
               <div class="controller-row" data-faction="player">
                 <span>蓝方</span>
                 <div class="seg controller-seg" id="ctrl-player">
-                  <button data-v="human">玩家</button>
-                  <button data-v="ai" class="active">AI</button>
+                  <button data-v="human" class="active">玩家</button>
+                  <button data-v="ai">AI</button>
                 </div>
                 <select id="ai-player" class="mini-select">
+                  <option value="overlord">霸主</option>
+                  <option value="commander">指挥官</option>
                   <option value="strategic">战略</option>
                   <option value="greedy">贪心</option>
                 </select>
@@ -82,7 +91,9 @@
                   <button data-v="ai" class="active">AI</button>
                 </div>
                 <select id="ai-enemy" class="mini-select">
-                  <option value="strategic">战略</option>
+                  <option value="overlord">霸主</option>
+                  <option value="commander">指挥官</option>
+                  <option value="strategic" selected>战略</option>
                   <option value="greedy">贪心</option>
                 </select>
                 <select id="team-enemy" class="team-select">
@@ -99,13 +110,15 @@
                   <button data-v="ai" class="active">AI</button>
                 </div>
                 <select id="ai-enemy2" class="mini-select">
-                  <option value="strategic">战略</option>
-                  <option value="greedy" selected>贪心</option>
+                  <option value="overlord">霸主</option>
+                  <option value="commander">指挥官</option>
+                  <option value="strategic" selected>战略</option>
+                  <option value="greedy">贪心</option>
                 </select>
                 <select id="team-enemy2" class="team-select">
                   <option value="1">队伍1</option>
-                  <option value="2">队伍2</option>
-                  <option value="3" selected>队伍3</option>
+                  <option value="2" selected>队伍2</option>
+                  <option value="3">队伍3</option>
                   <option value="4">队伍4</option>
                 </select>
               </div>
@@ -116,14 +129,16 @@
                   <button data-v="ai" class="active">AI</button>
                 </div>
                 <select id="ai-enemy3" class="mini-select">
-                  <option value="strategic">战略</option>
+                  <option value="overlord">霸主</option>
+                  <option value="commander">指挥官</option>
+                  <option value="strategic" selected>战略</option>
                   <option value="greedy">贪心</option>
                 </select>
                 <select id="team-enemy3" class="team-select">
                   <option value="1">队伍1</option>
-                  <option value="2">队伍2</option>
+                  <option value="2" selected>队伍2</option>
                   <option value="3">队伍3</option>
-                  <option value="4" selected>队伍4</option>
+                  <option value="4">队伍4</option>
                 </select>
               </div>
             </div>
@@ -140,8 +155,16 @@
           <div class="setting">
             <label>可见性</label>
             <div class="seg" id="setVisibility">
-              <button data-v="full" class="active">全图可见</button>
-              <button data-v="fog">相邻迷雾</button>
+              <button data-v="full">全图可见</button>
+              <button data-v="fog" class="active">相邻迷雾</button>
+            </div>
+          </div>
+
+          <div class="setting">
+            <label>初始位置</label>
+            <div class="seg" id="setSpawnMode">
+              <button data-v="edge">边缘分布</button>
+              <button data-v="random" class="active">随机分布</button>
             </div>
           </div>
 
@@ -194,7 +217,6 @@
         <button class="ratio-btn" data-ratio="0.5">50%</button>
         <button class="ratio-btn" data-ratio="1">100%</button>
       </div>
-      <button id="upgradeBtn">升级</button>
       <button id="pauseBtn">暂停</button>
       <div class="speed">
         <span class="lbl">速度</span>
@@ -205,6 +227,7 @@
       </div>
       <div class="hint">
         点击己方城池再点目标，或直接拖拽派兵。
+        &nbsp;·&nbsp; 滚轮缩放，空地拖拽平移，小地图跳转。
         &nbsp;·&nbsp; <kbd>1</kbd>/<kbd>2</kbd>/<kbd>3</kbd> 比例，<kbd>U</kbd> 升级，<kbd>Space</kbd> 暂停，<kbd>R</kbd> 重开。
       </div>
       <button id="settingsBtn">⚙ 设置</button>
@@ -212,19 +235,21 @@
     </footer>
   </div>
 
-  <script defer src="js/config.js"></script>
-  <script defer src="js/core/rng.js"></script>
-  <script defer src="js/core/state.js"></script>
-  <script defer src="js/core/entities.js"></script>
-  <script defer src="js/core/map.js"></script>
-  <script defer src="js/core/simulation.js"></script>
-  <script defer src="js/ai/common.js"></script>
-  <script defer src="js/ai/strategies/greedy.js"></script>
-  <script defer src="js/ai/strategies/strategic.js"></script>
-  <script defer src="js/ai/director.js"></script>
-  <script defer src="js/renderer.js"></script>
-  <script defer src="js/ui.js"></script>
-  <script defer src="js/input.js"></script>
-  <script defer src="js/main.js"></script>
+  <script defer src="js/config.js?v=map-actions-4"></script>
+  <script defer src="js/core/rng.js?v=map-actions-4"></script>
+  <script defer src="js/core/state.js?v=map-actions-4"></script>
+  <script defer src="js/core/entities.js?v=map-actions-4"></script>
+  <script defer src="js/core/map.js?v=map-actions-4"></script>
+  <script defer src="js/core/simulation.js?v=map-actions-4"></script>
+  <script defer src="js/ai/common.js?v=map-actions-4"></script>
+  <script defer src="js/ai/strategies/greedy.js?v=map-actions-4"></script>
+  <script defer src="js/ai/strategies/strategic.js?v=map-actions-4"></script>
+  <script defer src="js/ai/strategies/commander.js?v=map-actions-4"></script>
+  <script defer src="js/ai/strategies/overlord.js?v=map-actions-4"></script>
+  <script defer src="js/ai/director.js?v=map-actions-4"></script>
+  <script defer src="js/renderer.js?v=map-actions-4"></script>
+  <script defer src="js/ui.js?v=map-actions-4"></script>
+  <script defer src="js/input.js?v=map-actions-4"></script>
+  <script defer src="js/main.js?v=map-actions-4"></script>
 </body>
 </html>

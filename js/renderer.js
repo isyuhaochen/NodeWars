@@ -10,6 +10,9 @@
   const ctx = canvas.getContext("2d");
   let DPR = 1;
   let bgCanvas = null;
+  let minimapCanvas = null;
+  let minimapStamp = "";
+  let minimapLastBuild = -Infinity;
   const armySpriteCache = new Map();
 
   function setupCanvas() {
@@ -20,6 +23,11 @@
     canvas.style.aspectRatio = CONFIG.W + " / " + CONFIG.H;
     ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
     if (game.castles.length) renderBackgroundLayer();
+  }
+
+  function mapDensity() {
+    const count = game.castles.length || game.settings.castleCount || 0;
+    return Math.max(0, Math.min(1, (count - 70) / 130));
   }
 
   function hexA(hex, a) {
@@ -231,6 +239,7 @@
 
   function drawRoadsInto(g) {
     const M = CONFIG.map;
+    const dense = mapDensity();
     g.save();
     g.lineCap = "round";
     g.lineJoin = "round";
@@ -238,18 +247,18 @@
     for (const edge of game.edges) {
       drawPolyline(g, edge.points);
       g.strokeStyle = M.roadEdge;
-      g.lineWidth = 9.5;
+      g.lineWidth = 9.5 + dense * 2.5;
       g.stroke();
 
       drawPolyline(g, edge.points);
       g.strokeStyle = M.roadBody;
-      g.lineWidth = 5.8;
+      g.lineWidth = 5.8 + dense * 1.6;
       g.stroke();
     }
 
     g.setLineDash([3, 9]);
     g.strokeStyle = M.roadCenter;
-    g.lineWidth = 1.55;
+    g.lineWidth = 1.55 + dense * 0.45;
     for (const edge of game.edges) {
       drawPolyline(g, edge.points);
       g.stroke();
@@ -330,7 +339,6 @@
     drawWater(g, game.terrain);
     drawMountains(g, game.terrain);
     drawGrovesAndFlowers(g, game.terrain);
-    drawRoadsInto(g);
 
     for (let i = 0, n = Math.floor(W * H / 1150); i < n; i++) {
       const x = brng() * W;
@@ -341,6 +349,8 @@
       g.fillRect(x, y, s, s);
     }
     g.globalAlpha = 1;
+
+    drawRoadsInto(g);
 
     const vig = g.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.32, W / 2, H / 2, Math.max(W, H) * 0.75);
     vig.addColorStop(0, "rgba(0,0,0,0)");
@@ -367,9 +377,65 @@
     ctx.fillRect(0, 0, CONFIG.W, CONFIG.H);
   }
 
+  function clampCamera() {
+    const cam = game.camera;
+    if (!cam) return;
+    cam.zoom = Math.max(cam.minZoom || 1, Math.min(cam.maxZoom || 2.8, cam.zoom || 1));
+    const vw = CONFIG.W / cam.zoom;
+    const vh = CONFIG.H / cam.zoom;
+    cam.x = Math.max(0, Math.min(CONFIG.W - vw, cam.x || 0));
+    cam.y = Math.max(0, Math.min(CONFIG.H - vh, cam.y || 0));
+  }
+
+  function applyCamera() {
+    clampCamera();
+    const cam = game.camera;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, 0, CONFIG.W, CONFIG.H);
+    ctx.clip();
+    ctx.scale(cam.zoom, cam.zoom);
+    ctx.translate(-cam.x, -cam.y);
+  }
+
+  function restoreCamera() {
+    ctx.restore();
+  }
+
+  function worldToScreen(x, y) {
+    const cam = game.camera || { x: 0, y: 0, zoom: 1 };
+    return {
+      x: (x - cam.x) * cam.zoom,
+      y: (y - cam.y) * cam.zoom,
+    };
+  }
+
+  function viewBounds(pad) {
+    const cam = game.camera || { x: 0, y: 0, zoom: 1 };
+    const p = pad || 0;
+    return {
+      x0: cam.x - p,
+      y0: cam.y - p,
+      x1: cam.x + CONFIG.W / cam.zoom + p,
+      y1: cam.y + CONFIG.H / cam.zoom + p,
+    };
+  }
+
+  function pointInBounds(p, bounds) {
+    return p && p.x >= bounds.x0 && p.x <= bounds.x1 && p.y >= bounds.y0 && p.y <= bounds.y1;
+  }
+
+  function polylineInBounds(points, bounds) {
+    if (!points || !points.length) return false;
+    for (const p of points) if (pointInBounds(p, bounds)) return true;
+    return false;
+  }
+
   function drawDispatches() {
+    const bounds = viewBounds(28);
     for (const d of game.dispatches) {
       if (d.remaining <= 0) continue;
+      if (!polylineInBounds(d.points, bounds)) continue;
       const meta = NW.factionMeta(d.owner);
       drawPolyline(ctx, d.points);
       ctx.strokeStyle = hexA(meta.primary, 0.14);
@@ -484,8 +550,25 @@
   }
 
   function drawArmies() {
-    const showLabels = game.armies.length <= CONFIG.armyLabelThreshold;
+    const bounds = viewBounds(24);
+    const dense = mapDensity();
+    const cam = game.camera || { zoom: 1 };
+    const dotMode = dense > 0.72 || game.armies.length > 120 || cam.zoom < 1.18;
+    const showLabels = !dotMode && game.armies.length <= CONFIG.armyLabelThreshold && cam.zoom >= 1.25;
     for (const a of game.armies) {
+      if (!pointInBounds({ x: a.rx, y: a.ry }, bounds)) continue;
+      if (dotMode) {
+        const meta = NW.factionMeta(a.owner);
+        const r = Math.max(2.2, Math.min(5.2, 2.4 + Math.sqrt(Math.max(1, a.count)) * 0.18));
+        ctx.beginPath();
+        ctx.arc(a.rx, a.ry, r, 0, TAU);
+        ctx.fillStyle = meta.primary;
+        ctx.fill();
+        ctx.lineWidth = 1.2;
+        ctx.strokeStyle = shade(meta.dark, -0.2);
+        ctx.stroke();
+        continue;
+      }
       const sprite = armySprite(a.owner, a.angle);
       const size = sprite.size;
       ctx.drawImage(sprite.canvas, a.rx - size / 2, a.ry - size / 2, size, size);
@@ -497,7 +580,9 @@
 
   function drawBattleOverlays() {
     ctx.save();
+    const bounds = viewBounds(CONFIG.battleZoneRadius + 20);
     for (const z of game.battleZones) {
+      if (!pointInBounds(z, bounds)) continue;
       const k = Math.max(0, Math.min(1, z.ttl / CONFIG.battleZoneTtl));
       ctx.beginPath();
       ctx.arc(z.x, z.y, CONFIG.battleZoneRadius * (1.05 - k * 0.12), 0, TAU);
@@ -514,6 +599,7 @@
       if (a.siegeCastleId === null || a.dead) continue;
       const c = game.castles[a.siegeCastleId];
       if (!c) continue;
+      if (!pointInBounds(c, bounds)) continue;
       const meta = NW.factionMeta(a.owner);
       ctx.beginPath();
       ctx.arc(c.x, c.y, c.radius + 12 + Math.sin(game.now / 170) * 2, 0, TAU);
@@ -525,8 +611,10 @@
   }
 
   function drawFlashes() {
+    const bounds = viewBounds(42);
     game.flashes = game.flashes.filter((f) => game.now - f.t0 < 460);
     for (const f of game.flashes) {
+      if (!pointInBounds(f, bounds)) continue;
       const k = (game.now - f.t0) / 460;
       ctx.beginPath();
       ctx.arc(f.x, f.y, 14 + k * 22, 0, TAU);
@@ -537,6 +625,7 @@
 
     game.skirmishes = game.skirmishes.filter((f) => game.now - f.t0 < 520);
     for (const f of game.skirmishes) {
+      if (!pointInBounds(f, bounds)) continue;
       const k = (game.now - f.t0) / 520;
       ctx.save();
       ctx.translate(f.x, f.y);
@@ -596,7 +685,7 @@
     let allowed = false;
     if (over && over !== s) {
       allowed = NW.canAttack(s, over);
-      const pathIds = NW.findRoadPath(s, over);
+      const pathIds = NW.deployPath ? NW.deployPath(s, over) : NW.findRoadPath(s, over);
       points = pathIds ? NW.buildPathPoints(pathIds) : null;
       tx = over.x;
       ty = over.y;
@@ -794,17 +883,18 @@
     ctx.fill();
   }
 
-  function drawTroopBadge(cx, cy, text, col) {
-    ctx.font = `bold 13px "Noto Sans SC", "Microsoft YaHei", "Segoe UI", system-ui, sans-serif`;
-    const w = Math.max(22, ctx.measureText(text).width + 12);
-    const h = 18;
+  function drawTroopBadge(cx, cy, text, col, scale) {
+    const s = scale || 1;
+    ctx.font = `bold ${13 * s}px "Noto Sans SC", "Microsoft YaHei", "Segoe UI", system-ui, sans-serif`;
+    const w = Math.max(18 * s, ctx.measureText(text).width + 12 * s);
+    const h = 18 * s;
     roundRect(ctx, cx - w / 2, cy - h / 2, w, h, h / 2);
     ctx.fillStyle = "rgba(8,11,16,0.92)";
     ctx.fill();
     ctx.lineWidth = 1.5;
     ctx.strokeStyle = col;
     ctx.stroke();
-    label(ctx, text, cx, cy + 0.5, 13, "#fff");
+    label(ctx, text, cx, cy + 0.5 * s, 13 * s, "#fff");
   }
 
   function drawSpecialBadge(c, R) {
@@ -898,6 +988,8 @@
     const R = c.radius;
     const known = c._vis;
     const now = game.now;
+    const dense = mapDensity();
+    const cam = game.camera || { zoom: 1 };
     ctx.globalAlpha = known ? 1 : 0.42;
 
     ctx.beginPath();
@@ -907,6 +999,7 @@
 
     const grouped = game.selectedGroup && game.selectedGroup.includes(c);
     const inspected = game.inspectCastle === c;
+    const highlighted = game.selected === c || grouped || inspected || game.mouse.over === c;
     if (game.selected === c || grouped || inspected) {
       const pulse = 1 + 0.12 * Math.sin(now / 180);
       ctx.beginPath();
@@ -927,6 +1020,25 @@
       ctx.stroke();
     }
 
+    const useLodMarker = dense > 0.58 && cam.zoom < 2.15 && !highlighted;
+    if (useLodMarker) {
+      ctx.beginPath();
+      ctx.arc(c.x, c.y, R * 0.78, 0, TAU);
+      ctx.fillStyle = meta.dark;
+      ctx.fill();
+      ctx.lineWidth = 2.2;
+      ctx.strokeStyle = meta.primary;
+      ctx.stroke();
+      if (c.level >= (CONFIG.maxCastleLevel || 4)) {
+        ctx.beginPath();
+        ctx.arc(c.x, c.y, R * 0.33, 0, TAU);
+        ctx.fillStyle = shade(meta.primary, 0.35);
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+      return;
+    }
+
     const dg = ctx.createRadialGradient(c.x - R * 0.3, c.y - R * 0.35, R * 0.2, c.x, c.y, R);
     dg.addColorStop(0, shade(meta.dark, 0.44));
     dg.addColorStop(1, meta.dark);
@@ -943,9 +1055,10 @@
     ctx.lineWidth = 1.4;
     ctx.stroke();
 
-    if (c.level < 3) {
+    if (c.level < (CONFIG.maxCastleLevel || 4)) {
       const cost = NW.upgradeCost(c);
-      const pct = Math.max(0, Math.min(1, c.troops / cost));
+      const stats = game.stats[c.owner] || {};
+      const pct = Math.max(0, Math.min(1, (stats.merit || 0) / cost));
       ctx.beginPath();
       ctx.arc(c.x, c.y, R + 4, -Math.PI / 2, -Math.PI / 2 + pct * TAU);
       ctx.strokeStyle = hexA(meta.accent, 0.86);
@@ -959,16 +1072,101 @@
     else if (meta.castle === "ruin") drawRuin(c.x, c.y, R, meta);
     else drawStoneCastle(c.x, c.y, R, meta);
 
-    drawSpecialBadge(c, R);
-    drawTroopBadge(c.x, c.y + R + 1, known ? String(Math.floor(c.troops)) : "?", meta.primary);
+    if (dense < 0.78 || cam.zoom >= 1.45 || highlighted) drawSpecialBadge(c, R);
+    if (dense < 0.5 || cam.zoom >= 1.35 || highlighted) {
+      drawTroopBadge(c.x, c.y + R + 1, known ? String(Math.floor(c.troops)) : "?", meta.primary, 1 - dense * 0.18);
+    }
     ctx.globalAlpha = 1;
   }
 
   function drawCastles() {
-    for (const c of game.castles) drawCastle(c);
+    const bounds = viewBounds(54);
+    for (const c of game.castles) {
+      if (!pointInBounds(c, bounds)) continue;
+      drawCastle(c);
+    }
+  }
+
+  function buildMinimapCanvas(x, y, W, H, pad, sx, sy, cam) {
+    if (!minimapCanvas) minimapCanvas = document.createElement("canvas");
+    minimapCanvas.width = Math.round((W + pad * 2) * DPR);
+    minimapCanvas.height = Math.round((H + pad * 2) * DPR);
+    const g = minimapCanvas.getContext("2d");
+    g.setTransform(DPR, 0, 0, DPR, 0, 0);
+    g.clearRect(0, 0, W + pad * 2, H + pad * 2);
+    g.save();
+    g.translate(pad, pad);
+    g.globalAlpha = 0.94;
+    roundRect(g, -pad, -pad, W + pad * 2, H + pad * 2, 8);
+    g.fillStyle = "rgba(10,14,20,0.78)";
+    g.fill();
+    g.strokeStyle = "rgba(255,255,255,0.16)";
+    g.lineWidth = 1;
+    g.stroke();
+
+    g.beginPath();
+    g.rect(0, 0, W, H);
+    g.clip();
+    g.fillStyle = "rgba(221,198,139,0.18)";
+    g.fillRect(0, 0, W, H);
+
+    g.strokeStyle = "rgba(185,154,97,0.34)";
+    g.lineWidth = 1;
+    for (const edge of game.edges) {
+      const pts = edge.points;
+      if (!pts.length) continue;
+      g.beginPath();
+      g.moveTo(pts[0].x * sx, pts[0].y * sy);
+      for (let i = 1; i < pts.length; i++) g.lineTo(pts[i].x * sx, pts[i].y * sy);
+      g.stroke();
+    }
+
+    for (const c of game.castles) {
+      const meta = NW.factionMeta(c.owner);
+      g.beginPath();
+      g.arc(c.x * sx, c.y * sy, c.owner === "neutral" ? 1.45 : 2.35, 0, TAU);
+      g.fillStyle = c._vis ? meta.primary : "rgba(142,151,162,0.42)";
+      g.fill();
+    }
+
+    g.beginPath();
+    g.rect(cam.x * sx, cam.y * sy, (CONFIG.W / cam.zoom) * sx, (CONFIG.H / cam.zoom) * sy);
+    g.strokeStyle = "rgba(255,255,255,0.92)";
+    g.lineWidth = 1.6;
+    g.stroke();
+
+    g.fillStyle = "rgba(232,237,243,0.86)";
+    g.font = `600 10px "Noto Sans SC", "Microsoft YaHei", "Segoe UI", system-ui, sans-serif`;
+    g.textAlign = "left";
+    g.textBaseline = "top";
+    g.fillText(`${Math.round(cam.zoom * 100)}%`, 7, 6);
+    g.restore();
+  }
+
+  function drawMinimap() {
+    if (!game.castles.length || game.status === "menu") return;
+    const W = 156;
+    const H = 104;
+    const pad = 10;
+    const x = CONFIG.W - W - 14;
+    const y = CONFIG.H - H - 14;
+    const sx = W / CONFIG.W;
+    const sy = H / CONFIG.H;
+    const cam = game.camera || { x: 0, y: 0, zoom: 1 };
+    game.minimap = { x, y, w: W, h: H };
+    const ownerStamp = game.castles.map((c) => c.owner[0] + (c._vis ? "1" : "0")).join("");
+    const stamp = `${game._seedInt}:${ownerStamp}:${Math.round(cam.x)}:${Math.round(cam.y)}:${Math.round(cam.zoom * 100)}`;
+    if (!minimapCanvas || minimapStamp !== stamp || game.now - minimapLastBuild > 220) {
+      minimapStamp = stamp;
+      minimapLastBuild = game.now;
+      buildMinimapCanvas(x, y, W, H, pad, sx, sy, cam);
+    }
+    ctx.drawImage(minimapCanvas, x - pad, y - pad, W + pad * 2, H + pad * 2);
   }
 
   function render() {
+    ctx.clearRect(0, 0, CONFIG.W, CONFIG.H);
+    applyCamera();
     drawBackground();
     drawDispatches();
     drawBattleOverlays();
@@ -976,10 +1174,14 @@
     drawFlashes();
     drawTargetingPreview();
     drawCastles();
+    restoreCamera();
+    drawMinimap();
   }
 
   NW.canvas = canvas;
   NW.setupCanvas = setupCanvas;
+  NW.clampCamera = clampCamera;
+  NW.worldToScreen = worldToScreen;
   NW.renderBackgroundLayer = renderBackgroundLayer;
   NW.render = render;
 })();

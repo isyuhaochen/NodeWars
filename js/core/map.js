@@ -9,6 +9,10 @@
     return Math.hypot(a.x - b.x, a.y - b.y);
   }
 
+  function finiteOr(value, fallback) {
+    return Number.isFinite(value) ? value : fallback;
+  }
+
   function edgeKey(a, b) {
     const ai = typeof a === "number" ? a : a.id;
     const bi = typeof b === "number" ? b : b.id;
@@ -46,27 +50,39 @@
     return Math.hypot(p.x - x, p.y - y);
   }
 
+  function segmentIntersection(a, b, c, d) {
+    const r = { x: b.x - a.x, y: b.y - a.y };
+    const s = { x: d.x - c.x, y: d.y - c.y };
+    const den = r.x * s.y - r.y * s.x;
+    if (Math.abs(den) < 0.0001) return null;
+    const u = ((c.x - a.x) * r.y - (c.y - a.y) * r.x) / den;
+    const t = ((c.x - a.x) * s.y - (c.y - a.y) * s.x) / den;
+    if (t < 0 || t > 1 || u < 0 || u > 1) return null;
+    return { x: a.x + t * r.x, y: a.y + t * r.y };
+  }
+
   function distanceToPolyline(p, line) {
     let best = Infinity;
     for (let i = 1; i < line.length; i++) best = Math.min(best, pointSegmentDistance(p, line[i - 1], line[i]));
     return best;
   }
 
-  function createTerrain(seedInt) {
+  function createTerrain(seedInt, playerCount) {
     const rng = NW.rngFrom(seedInt, "terrain");
     const W = CONFIG.W;
     const H = CONFIG.H;
     const rivers = [];
     const lakes = [];
-    const variant = rng();
+    const riverCount = Math.max(1, Math.min(4, Math.floor(finiteOr(playerCount, 2)) - 1));
 
-    const makeRiver = (orientation, salt) => {
+    const makeRiver = (orientation, salt, index, count) => {
       const points = [];
       const local = NW.rngFrom(seedInt, "river:" + salt);
+      const lane = (index + 1) / (count + 1);
       const base = orientation === "vertical"
-        ? W * (0.38 + local() * 0.24)
-        : H * (0.38 + local() * 0.24);
-      const amp = 52 + local() * 58;
+        ? W * (0.18 + lane * 0.64 + (local() - 0.5) * 0.08)
+        : H * (0.18 + lane * 0.64 + (local() - 0.5) * 0.08);
+      const amp = 38 + local() * 46;
       const phase = local() * TAU;
       for (let i = 0; i <= 10; i++) {
         const t = i / 10;
@@ -80,17 +96,16 @@
           points.push({ x, y: base + wave + (local() - 0.5) * 38 });
         }
       }
-      return { points, width: 24 + local() * 16 };
+      return { points, width: 28 + local() * 18 };
     };
 
-    if (variant < 0.28) {
-      rivers.push(makeRiver("horizontal", "main"));
-    } else if (variant < 0.48) {
-      rivers.push(makeRiver("vertical", "main"));
-    } else if (variant < 0.68) {
-      rivers.push(makeRiver("horizontal", "main"));
-      rivers.push(makeRiver("vertical", "cross"));
-    } else if (variant < 0.86) {
+    const primary = rng() < 0.5 ? "vertical" : "horizontal";
+    for (let i = 0; i < riverCount; i++) {
+      const orientation = i === 1 && riverCount >= 3 ? (primary === "vertical" ? "horizontal" : "vertical") : primary;
+      rivers.push(makeRiver(orientation, "main:" + i, i, riverCount));
+    }
+
+    if (rng() < 0.28) {
       for (let i = 0; i < 2 + Math.floor(rng() * 2); i++) {
         lakes.push({
           x: 130 + rng() * (W - 260),
@@ -100,7 +115,7 @@
           a: rng() * TAU,
         });
       }
-    } else {
+    } else if (rng() < 0.18) {
       lakes.push({
         x: W * (0.35 + rng() * 0.3),
         y: H * (0.35 + rng() * 0.3),
@@ -143,11 +158,31 @@
     return {
       river: rivers[0] || { points: [], width: 0 },
       rivers,
+      bridgeKeys: new Set(),
       lakes,
       mountains,
       groves,
       flowers,
     };
+  }
+
+  function riverCrossing(a, b, terrain) {
+    let best = null;
+    let bestRiver = null;
+    let bestDistance = Infinity;
+    for (const river of terrain.rivers || []) {
+      for (let i = 1; i < river.points.length; i++) {
+        const p = segmentIntersection(a, b, river.points[i - 1], river.points[i]);
+        if (!p) continue;
+        const d = dist(a, p);
+        if (d < bestDistance) {
+          bestDistance = d;
+          best = p;
+          bestRiver = river;
+        }
+      }
+    }
+    return best ? { point: best, river: bestRiver } : null;
   }
 
   function createEdge(a, b, seedInt, terrain) {
@@ -167,12 +202,14 @@
     let bridge = null;
     let best = Infinity;
 
-    for (const river of terrain.rivers || []) {
-      for (const p of points) {
-        const d = distanceToPolyline(p, river.points);
-        if (d < best) {
-          best = d;
-          bridge = p;
+    if (terrain.bridgeKeys && terrain.bridgeKeys.has(key)) {
+      for (const river of terrain.rivers || []) {
+        for (const p of points) {
+          const d = distanceToPolyline(p, river.points);
+          if (d < best) {
+            best = d;
+            bridge = p;
+          }
         }
       }
     }
@@ -191,9 +228,19 @@
   function buildAdjacency(castles, minDist, terrain, seedInt) {
     for (const c of castles) c.adj = new Set();
     const maxDegree = CONFIG.maxCastleDegree || 4;
-    const link = (a, b) => {
+    const maxBridges = Math.max(1, (terrain.rivers || []).length * (CONFIG.maxRiverBridgesPerRiver || 1));
+    let bridgeCount = 0;
+    const link = (item, forceBridge) => {
+      const a = item.a;
+      const b = item.b;
       if (a.adj.has(b.id)) return true;
       if (a.adj.size >= maxDegree || b.adj.size >= maxDegree) return false;
+      if (item.crossing) {
+        if (!forceBridge && bridgeCount >= maxBridges) return false;
+        if (!terrain.bridgeKeys) terrain.bridgeKeys = new Set();
+        terrain.bridgeKeys.add(edgeKey(a.id, b.id));
+        bridgeCount++;
+      }
       a.adj.add(b.id);
       b.adj.add(a.id);
       return true;
@@ -203,10 +250,18 @@
 
     for (let i = 0; i < castles.length; i++) {
       for (let j = i + 1; j < castles.length; j++) {
-        candidates.push([dist(castles[i], castles[j]), castles[i], castles[j]]);
+        const d = dist(castles[i], castles[j]);
+        const crossing = riverCrossing(castles[i], castles[j], terrain);
+        candidates.push({
+          d,
+          score: d * (crossing ? 2.7 : 1),
+          a: castles[i],
+          b: castles[j],
+          crossing,
+        });
       }
     }
-    candidates.sort((a, b) => a[0] - b[0]);
+    candidates.sort((a, b) => a.score - b.score);
 
     const parent = castles.map((_, i) => i);
     const find = (x) => {
@@ -219,36 +274,56 @@
     const union = (a, b) => { parent[find(a)] = find(b); };
     const componentCount = () => new Set(castles.map((c) => find(c.id))).size;
 
-    for (const [, a, b] of candidates) {
-      if (find(a.id) !== find(b.id) && link(a, b)) union(a.id, b.id);
+    for (const item of candidates) {
+      if (item.crossing) continue;
+      if (find(item.a.id) !== find(item.b.id) && link(item, false)) union(item.a.id, item.b.id);
+    }
+
+    for (const item of candidates) {
+      if (!item.crossing) continue;
+      if (bridgeCount >= maxBridges) break;
+      if (find(item.a.id) !== find(item.b.id) && link(item, false)) union(item.a.id, item.b.id);
     }
 
     let safety = 0;
     while (componentCount() > 1 && safety++ < castles.length) {
       let best = null;
       let bd = Infinity;
-      for (const [d, a, b] of candidates) {
-        if (d >= bd) break;
-        if (find(a.id) === find(b.id)) continue;
-        if (a.adj.size >= maxDegree || b.adj.size >= maxDegree) continue;
-        best = [a, b];
-        bd = d;
+      for (const item of candidates) {
+        if (item.score >= bd) break;
+        if (find(item.a.id) === find(item.b.id)) continue;
+        if (item.a.adj.size >= maxDegree || item.b.adj.size >= maxDegree) continue;
+        if (item.crossing && bridgeCount >= maxBridges) continue;
+        best = item;
+        bd = item.score;
+      }
+      if (!best) {
+        for (const item of candidates) {
+          if (find(item.a.id) === find(item.b.id)) continue;
+          if (item.a.adj.size >= maxDegree || item.b.adj.size >= maxDegree) continue;
+          best = item;
+          break;
+        }
       }
       if (!best) break;
-      link(best[0], best[1]);
-      union(best[0].id, best[1].id);
+      link(best, true);
+      union(best.a.id, best.b.id);
     }
 
-    for (const [d, a, b] of candidates) {
-      if (d > threshold) break;
-      link(a, b);
+    for (const item of candidates.slice().sort((a, b) => a.d - b.d)) {
+      if (item.d > threshold) break;
+      if (item.crossing) continue;
+      link(item, false);
     }
 
     for (const c of castles) {
-      for (const [, a, b] of candidates) {
+      for (const item of candidates.slice().sort((a, b) => a.d - b.d)) {
         if (c.adj.size >= Math.min(2, castles.length - 1)) break;
+        const a = item.a;
+        const b = item.b;
         if (a !== c && b !== c) continue;
-        link(a, b);
+        if (item.crossing) continue;
+        link(item, false);
       }
     }
 
@@ -268,6 +343,58 @@
 
     NW.game.edges = edges;
     NW.game.edgeMap = edgeMap;
+  }
+
+  function shuffle(items, rng) {
+    const result = items.slice();
+    for (let i = result.length - 1; i > 0; i--) {
+      const j = Math.floor(rng() * (i + 1));
+      const tmp = result[i];
+      result[i] = result[j];
+      result[j] = tmp;
+    }
+    return result;
+  }
+
+  function assignEdgeStarts(castles, enemyCount) {
+    let pi = 0;
+    let pbest = Infinity;
+    castles.forEach((c, i) => {
+      const s = c.x + (CONFIG.H - c.y);
+      if (s < pbest) { pbest = s; pi = i; }
+    });
+    castles[pi].owner = "player";
+    const bases = [castles[pi]];
+
+    for (const ef of NW.enemyList(enemyCount)) {
+      let bi = -1;
+      let bbest = -1;
+      castles.forEach((c, i) => {
+        if (c.owner !== "neutral") return;
+        let mind = Infinity;
+        for (const b of bases) mind = Math.min(mind, dist(c, b));
+        if (mind > bbest) { bbest = mind; bi = i; }
+      });
+      if (bi >= 0) {
+        castles[bi].owner = ef;
+        bases.push(castles[bi]);
+      }
+    }
+  }
+
+  function assignRandomStarts(castles, enemyCount, rng) {
+    const factions = ["player", ...NW.enemyList(enemyCount)];
+
+    for (const faction of factions) {
+      const chosen = shuffle(castles, rng).find((c) => c.owner === "neutral");
+      if (!chosen) break;
+      chosen.owner = faction;
+    }
+  }
+
+  function assignStartingCastles(castles, enemyCount, rng, spawnMode) {
+    if (spawnMode === "random") assignRandomStarts(castles, enemyCount, rng);
+    else assignEdgeStarts(castles, enemyCount);
   }
 
   function generateMap(n, enemyCount, seed) {
@@ -304,29 +431,7 @@
       y: p.y,
     }));
 
-    let pi = 0;
-    let pbest = Infinity;
-    castles.forEach((c, i) => {
-      const s = c.x + (CONFIG.H - c.y);
-      if (s < pbest) { pbest = s; pi = i; }
-    });
-    castles[pi].owner = "player";
-    const bases = [castles[pi]];
-
-    for (const ef of NW.enemyList(enemyCount)) {
-      let bi = -1;
-      let bbest = -1;
-      castles.forEach((c, i) => {
-        if (c.owner !== "neutral") return;
-        let mind = Infinity;
-        for (const b of bases) mind = Math.min(mind, dist(c, b));
-        if (mind > bbest) { bbest = mind; bi = i; }
-      });
-      if (bi >= 0) {
-        castles[bi].owner = ef;
-        bases.push(castles[bi]);
-      }
-    }
+    assignStartingCastles(castles, enemyCount, rng, game.settings.spawnMode);
 
     for (const c of castles) {
       if (c.owner !== "neutral") {
@@ -341,7 +446,7 @@
       }
     }
 
-    game.terrain = createTerrain(game._seedInt);
+    game.terrain = createTerrain(game._seedInt, enemyCount + 1);
     buildAdjacency(castles, minDist, game.terrain, game._seedInt);
     assignSpecialSites(castles, rng);
     game.castles = castles;

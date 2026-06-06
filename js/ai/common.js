@@ -19,9 +19,27 @@
 
   function reachableTargets(source, faction) {
     if (game.settings.attackRange === "adjacent") {
-      return Array.from(source.adj)
-        .map((id) => game.castles[id])
-        .filter((target) => target && !NW.sameTeam(target.owner, faction) && NW.canAttack(source, target));
+      const targets = new Map();
+      const seen = new Set([source.id]);
+      const queue = [source.id];
+
+      for (let qi = 0; qi < queue.length; qi++) {
+        const current = game.castles[queue[qi]];
+        for (const id of current.adj) {
+          const target = game.castles[id];
+          if (!target) continue;
+          if (NW.sameTeam(target.owner, faction)) {
+            if (!seen.has(id)) {
+              seen.add(id);
+              queue.push(id);
+            }
+          } else {
+            targets.set(id, target);
+          }
+        }
+      }
+
+      return Array.from(targets.values());
     }
     return game.castles.filter((target) => !NW.sameTeam(target.owner, faction) && NW.canAttack(source, target));
   }

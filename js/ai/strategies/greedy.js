@@ -34,6 +34,26 @@
     return best;
   }
 
+  function chooseSupportTarget(source, faction) {
+    let best = null;
+    let bestScore = -Infinity;
+
+    for (const target of A.ownedCastles(faction)) {
+      if (target === source || !NW.canAttack(source, target)) continue;
+      const front = A.adjacentHostileCount(target, faction);
+      if (front === 0 && target.troops >= target.maxTroops * 0.9) continue;
+      const room = Math.max(0, target.maxTroops - target.troops);
+      const overStack = Math.max(0, target.troops - target.maxTroops);
+      const score = front * 80 + room - Math.min(36, overStack * 0.14) - A.routeDistance(source, target) * 0.03;
+      if (score > bestScore) {
+        bestScore = score;
+        best = target;
+      }
+    }
+
+    return bestScore > -10 ? best : null;
+  }
+
   function runGreedyAI(faction, params) {
     const owned = A.ownedCastles(faction);
     if (!owned.length) return 0;
@@ -47,11 +67,21 @@
       if (force < 1) continue;
 
       const target = chooseTarget(castle, force, faction);
-      if (!target) continue;
+      const capped = castle.troops >= castle.maxTroops * 0.94;
+      if (!target) {
+        if (capped) {
+          const support = chooseSupportTarget(castle, faction);
+          if (support && NW.sendArmy(castle, support, Math.min(0.55, Math.max(0.38, params.ratio)))) orders++;
+        }
+        continue;
+      }
 
+      const sendRatio = capped ? Math.max(params.ratio, 0.72) : params.ratio;
+      const sendForce = Math.floor(castle.troops * sendRatio);
       const capturable = force > A.effectiveDefense(target, faction);
-      if (capturable || target.owner === "neutral" || game.simRng() < params.aggression) {
-        if (NW.sendArmy(castle, target, params.ratio)) orders++;
+      const cappedPressure = capped && sendForce > A.effectiveDefense(target, faction) * 0.54;
+      if (capturable || cappedPressure || target.owner === "neutral" || capped || game.simRng() < params.aggression) {
+        if (NW.sendArmy(castle, target, sendRatio)) orders++;
       }
     }
     return orders;
@@ -60,6 +90,7 @@
   NW.ai.greedy = {
     run: runGreedyAI,
     chooseTarget,
+    chooseSupportTarget,
     scoreTarget,
   };
 })();

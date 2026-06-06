@@ -5,11 +5,110 @@
   const CONFIG = NW.CONFIG;
   const game = NW.game;
 
+  function clamp(v, lo, hi) {
+    return Math.max(lo, Math.min(hi, v));
+  }
+
+  function finiteOr(value, fallback) {
+    return Number.isFinite(value) ? value : fallback;
+  }
+
+  function syncCastleUnits(castle) {
+    if (!castle) return;
+    castle.units = NW.normalizeUnits(castle.units, finiteOr(castle.troops, 0), "shield");
+    castle.troops = NW.unitTotal(castle.units);
+  }
+
+  function syncArmyUnits(army) {
+    if (!army) return;
+    army.units = NW.normalizeUnits(army.units, finiteOr(army.count, 0), "shield");
+    army.count = NW.unitTotal(army.units);
+  }
+
+  function validArmy(army) {
+    return !!army &&
+      !army.dead &&
+      Number.isFinite(army.count) &&
+      Number.isFinite(army.x) &&
+      Number.isFinite(army.y) &&
+      army.count >= 0.5;
+  }
+
+  function validDispatch(dispatch) {
+    return !!dispatch &&
+      Number.isFinite(dispatch.remaining) &&
+      Number.isFinite(dispatch.timer) &&
+      Number.isFinite(dispatch.interval) &&
+      dispatch.remaining > 0;
+  }
+
+  function sanitizeCastles() {
+    const maxLevel = CONFIG.maxCastleLevel || 4;
+    for (const c of game.castles) {
+      if (!Number.isFinite(c.troops) || c.troops < 0) c.troops = 0;
+      syncCastleUnits(c);
+      if (!Number.isFinite(c.level) || c.level < 1) c.level = 1;
+      if (c.level > maxLevel) c.level = maxLevel;
+    }
+  }
+
+  function sanitizeArmies() {
+    let write = 0;
+    for (let read = 0; read < game.armies.length; read++) {
+      const army = game.armies[read];
+      if (army) syncArmyUnits(army);
+      if (!validArmy(army) || !army.target || !Array.isArray(army.points) || army.points.length < 2) {
+        if (army) NW.releaseArmy(army);
+        continue;
+      }
+      game.armies[write++] = army;
+    }
+    game.armies.length = write;
+  }
+
+  function sanitizeDispatches() {
+    let write = 0;
+    for (let read = 0; read < game.dispatches.length; read++) {
+      const dispatch = game.dispatches[read];
+      if (!validDispatch(dispatch) || !dispatch.target || !Array.isArray(dispatch.points) || dispatch.points.length < 2) continue;
+      game.dispatches[write++] = dispatch;
+    }
+    game.dispatches.length = write;
+  }
+
+  function sanitizeSimulationState() {
+    sanitizeCastles();
+    sanitizeArmies();
+    sanitizeDispatches();
+  }
+
+  function aiDifficultyParams() {
+    const fallback = CONFIG.difficulty.normal || {
+      threshold: 20,
+      minInterval: 2.9,
+      maxInterval: 5.6,
+      ratio: 0.5,
+      aggression: 0.28,
+    };
+    const raw = CONFIG.difficulty[game.settings.difficulty] || fallback;
+    const minInterval = Math.max(0.1, finiteOr(raw.minInterval, fallback.minInterval));
+    const maxInterval = Math.max(minInterval, finiteOr(raw.maxInterval, fallback.maxInterval));
+    return {
+      threshold: Math.max(0, finiteOr(raw.threshold, fallback.threshold)),
+      minInterval,
+      maxInterval,
+      ratio: clamp(finiteOr(raw.ratio, fallback.ratio), 0.01, 1),
+      aggression: clamp(finiteOr(raw.aggression, fallback.aggression), 0, 1),
+    };
+  }
+
   function newWorld() {
     NW.generateMap(game.settings.castleCount, game.settings.enemies, game.settings.seed);
+    resetCamera();
     for (const army of game.armies) NW.releaseArmy(army);
     game.armies = [];
     game.dispatches = [];
+    game.deployPathCache = new Map();
     game.flashes = [];
     game.skirmishes = [];
     game.battleZones = [];
@@ -24,13 +123,25 @@
     game.paused = false;
     game.speed = CONFIG.gameSpeedDefault;
     initStats();
-    game.aiTimer = 3;
+    game.aiTimer = 0.45;
+    game.aiOverflowTimer = CONFIG.aiCommanderOverflowInterval || 0.65;
     game.elapsed = 0;
     game.mouse.over = null;
     game.drag = { active: false, potential: false, sx: 0, sy: 0 };
     game.simRng = NW.rngFrom(game.settings.seed || "nodewars", "simulation");
     if (NW.renderBackgroundLayer) NW.renderBackgroundLayer();
     addEvent("match", null, "对局开始");
+  }
+
+  function resetCamera() {
+    const cam = game.camera;
+    if (!cam) return;
+    const count = game.settings.castleCount || game.castles.length;
+    const t = Math.max(0, Math.min(1, (count - 70) / 130));
+    cam.zoom = 1 + t * 0.72;
+    cam.x = CONFIG.W / 2 - CONFIG.W / cam.zoom / 2;
+    cam.y = CONFIG.H / 2 - CONFIG.H / cam.zoom / 2;
+    if (NW.clampCamera) NW.clampCamera();
   }
 
   function resetGame() {
@@ -51,6 +162,7 @@
         sent: 0,
         lost: 0,
         killed: 0,
+        merit: 0,
         captures: 0,
         upgrades: 0,
         maxTroops: 0,
@@ -66,6 +178,7 @@
         sent: 0,
         lost: 0,
         killed: 0,
+        merit: 0,
         captures: 0,
         upgrades: 0,
         maxTroops: 0,
@@ -77,7 +190,8 @@
 
   function addStat(faction, key, value) {
     if (!faction || faction === "neutral" || !Number.isFinite(value) || value <= 0) return;
-    statFor(faction)[key] += value;
+    const stats = statFor(faction);
+    stats[key] = finiteOr(stats[key], 0) + value;
   }
 
   function recordLoss(owner, amount) {
@@ -86,10 +200,22 @@
 
   function recordKill(owner, amount) {
     addStat(owner, "killed", amount);
+    addStat(owner, "merit", amount);
   }
 
   function recordCapture(owner) {
     addStat(owner, "captures", 1);
+  }
+
+  function captureMeritValue(castle) {
+    const table = CONFIG.captureMeritByLevel || {};
+    const level = Math.max(1, Math.min(CONFIG.maxCastleLevel || 4, Math.floor(finiteOr(castle && castle.level, 1))));
+    return finiteOr(table[level], level * 200);
+  }
+
+  function awardCaptureMerit(owner, previousOwner, castle) {
+    if (!previousOwner || previousOwner === "neutral" || previousOwner === owner) return;
+    addStat(owner, "merit", captureMeritValue(castle));
   }
 
   function addEvent(kind, faction, text) {
@@ -172,12 +298,12 @@
 
   function inView(faction, target) {
     if (game.settings.visibility === "full") return true;
-    if (target.owner === faction) return true;
+    if (sameTeam(target.owner, faction)) return true;
     for (const id of target.adj) {
-      if (game.castles[id].owner === faction) return true;
+      if (sameTeam(game.castles[id].owner, faction)) return true;
     }
     for (const c of game.castles) {
-      if (c.owner !== faction || c.special !== "watch") continue;
+      if (!sameTeam(c.owner, faction) || c.special !== "watch") continue;
       for (const id of c.adj) {
         if (id === target.id) return true;
         for (const next of game.castles[id].adj) if (next === target.id) return true;
@@ -186,27 +312,90 @@
     return false;
   }
 
+  function adjacentDeployPath(source, target) {
+    if (!source || !target || source === target) return null;
+    if (!game.deployPathCache) game.deployPathCache = new Map();
+    const cacheKey = source.id + ">" + target.id + ":" + source.owner + ":" + target.owner;
+    if (game.deployPathCache.has(cacheKey)) {
+      const cached = game.deployPathCache.get(cacheKey);
+      return cached ? cached.slice() : null;
+    }
+    const n = game.castles.length;
+    const prev = Array(n).fill(-1);
+    const distTo = Array(n).fill(Infinity);
+    const used = Array(n).fill(false);
+    distTo[source.id] = 0;
+
+    for (let iter = 0; iter < n; iter++) {
+      let u = -1;
+      let best = Infinity;
+      for (let i = 0; i < n; i++) {
+        if (!used[i] && distTo[i] < best) {
+          best = distTo[i];
+          u = i;
+        }
+      }
+      if (u < 0 || u === target.id) break;
+      used[u] = true;
+      const current = game.castles[u];
+
+      for (const id of current.adj) {
+        const next = game.castles[id];
+        if (!next) continue;
+        if (id !== target.id && !sameTeam(next.owner, source.owner)) continue;
+        const edge = game.edgeMap.get(NW.edgeKey(u, id));
+        const step = edge ? edge.length : NW.dist(current, next);
+        const nd = distTo[u] + step;
+        if (nd < distTo[id]) {
+          distTo[id] = nd;
+          prev[id] = u;
+        }
+      }
+    }
+
+    if (!Number.isFinite(distTo[target.id])) {
+      game.deployPathCache.set(cacheKey, null);
+      return null;
+    }
+    const path = [];
+    for (let at = target.id; at >= 0; at = prev[at]) {
+      path.push(at);
+      if (at === source.id) break;
+    }
+    path.reverse();
+    const result = path[0] === source.id ? path : null;
+    game.deployPathCache.set(cacheKey, result ? result.slice() : null);
+    return result;
+  }
+
+  function deployPath(source, target) {
+    if (!source || !target || source === target) return null;
+    if (game.settings.attackRange === "adjacent" || sameTeam(source.owner, target.owner)) {
+      return adjacentDeployPath(source, target);
+    }
+    if (!inView(source.owner, target)) return null;
+    return NW.findRoadPath(source, target);
+  }
+
   function canAttack(source, target) {
-    if (!source || !target || source === target) return false;
-    if (sameTeam(source.owner, target.owner)) return false;
-    if (game.settings.attackRange === "adjacent") return source.adj.has(target.id);
-    return inView(source.owner, target) && !!NW.findRoadPath(source, target);
+    return !!deployPath(source, target);
   }
 
   function sendArmy(source, target, ratio) {
     if (!source || !target || source === target) return false;
-    if (!canAttack(source, target)) return false;
-
-    const pathIds = NW.findRoadPath(source, target);
+    if (!Number.isFinite(source.troops) || source.troops <= 0) return false;
+    if (!Number.isFinite(ratio) || ratio <= 0) return false;
+    const sendRatio = clamp(ratio, 0, 1);
+    const pathIds = deployPath(source, target);
     if (!pathIds || pathIds.length < 2) return false;
 
-    const count = Math.floor(source.troops * ratio);
-    if (count < 1) return false;
+    const count = Math.min(Math.floor(source.troops), Math.floor(source.troops * sendRatio));
+    if (!Number.isFinite(count) || count < 1) return false;
 
     const points = NW.buildPathPoints(pathIds);
     if (points.length < 2) return false;
 
-    source.troops -= count;
+    const units = NW.takeUnits(source, count);
     addStat(source.owner, "sent", count);
     const site = source.special ? CONFIG.specialSites[source.special] : null;
     game.dispatches.push(new NW.Dispatch({
@@ -214,11 +403,62 @@
       source,
       target,
       count,
+      units,
       points,
       pathIds,
       interval: source.special === "barracks" && site ? CONFIG.dispatchInterval * (1 - site.deploy) : CONFIG.dispatchInterval,
     }));
     return true;
+  }
+
+  function enemyHopDistances(faction) {
+    const n = game.castles.length;
+    const dist = Array(n).fill(Infinity);
+    const queue = [];
+    for (const c of game.castles) {
+      if (!c || c.owner === "neutral" || sameTeam(c.owner, faction)) continue;
+      dist[c.id] = 0;
+      queue.push(c.id);
+    }
+    for (let qi = 0; qi < queue.length; qi++) {
+      const c = game.castles[queue[qi]];
+      if (!c) continue;
+      for (const nextId of c.adj) {
+        if (dist[nextId] <= dist[c.id] + 1) continue;
+        dist[nextId] = dist[c.id] + 1;
+        queue.push(nextId);
+      }
+    }
+    return dist;
+  }
+
+  function gatherToCastle(target, faction) {
+    if (!target || target.owner !== faction || !isHumanFaction(faction)) return 0;
+    const enemyDist = enemyHopDistances(faction);
+    const sources = game.castles
+      .filter((c) => (
+        c &&
+        c !== target &&
+        c.owner === faction &&
+        finiteOr(c.troops, 0) >= 1 &&
+        enemyDist[c.id] >= 2
+      ))
+      .sort((a, b) => {
+        const da = NW.roadDistance ? NW.roadDistance(a, target) : NW.dist(a, target);
+        const db = NW.roadDistance ? NW.roadDistance(b, target) : NW.dist(b, target);
+        return da - db;
+      });
+
+    let sent = 0;
+    for (const source of sources) {
+      const before = finiteOr(source.troops, 0);
+      if (sendArmy(source, target, 1)) sent += Math.max(0, before - finiteOr(source.troops, 0));
+    }
+    if (sent > 0) {
+      addEvent("gather", faction, `${NW.factionResultLabel(faction)} 向城池 ${target.id + 1} 集结 ${Math.floor(sent)} 兵`);
+      if (NW.syncDOM) NW.syncDOM();
+    }
+    return sent;
   }
 
   function attemptSend(source, target) {
@@ -231,28 +471,59 @@
 
   function resolveArrival(army) {
     const t = army.target;
-    if (army.count < 1) return;
+    syncArmyUnits(army);
+    syncCastleUnits(t);
+    const count = finiteOr(army.count, 0);
+    const troops = finiteOr(t.troops, 0);
+    if (count < 1) return;
 
     if (sameTeam(t.owner, army.owner)) {
-      t.troops += army.count;
-    } else if (army.count > t.troops) {
-      const defender = t.owner;
-      recordLoss(defender, t.troops);
-      recordKill(army.owner, t.troops);
-      t.owner = army.owner;
-      t.troops = army.count - t.troops;
-      recordCapture(army.owner);
-      addEvent("capture", army.owner, `${NW.factionResultLabel(army.owner)} 占领了城池 ${t.id + 1}`);
+      NW.addUnits(t, army.units);
     } else {
-      recordLoss(army.owner, army.count);
-      recordKill(t.owner, army.count);
-      t.troops -= army.count;
+      const defender = t.owner;
+      const attackPower = NW.unitPower(army.units, "castle", t.units);
+      const defendPower = NW.unitPower(t.units, "castle", army.units);
+      if (attackPower > defendPower) {
+        const attackerLoss = Math.min(count, count * (defendPower / Math.max(1, attackPower)));
+        NW.removeUnits(army, attackerLoss);
+        recordLoss(army.owner, attackerLoss);
+        recordKill(defender, attackerLoss);
+        recordLoss(defender, troops);
+        recordKill(army.owner, troops);
+        t.owner = army.owner;
+        t.units = NW.normalizeUnits(army.units, army.count, "shield");
+        t.troops = army.count;
+        recordCapture(army.owner);
+        awardCaptureMerit(army.owner, defender, t);
+        addEvent("capture", army.owner, `${NW.factionResultLabel(army.owner)} 占领了城池 ${t.id + 1}`);
+      } else {
+        const defenderLoss = Math.min(troops, troops * (attackPower / Math.max(1, defendPower)));
+        recordLoss(army.owner, count);
+        recordKill(t.owner, count);
+        recordLoss(t.owner, defenderLoss);
+        recordKill(army.owner, defenderLoss);
+        NW.removeUnits(t, defenderLoss);
+      }
     }
   }
 
   function combatLoss(aCount, bCount, base, scale, dt) {
+    aCount = finiteOr(aCount, 0);
+    bCount = finiteOr(bCount, 0);
+    base = finiteOr(base, 0);
+    scale = finiteOr(scale, 0);
+    dt = finiteOr(dt, 0);
     if (aCount < 0.5 || bCount < 0.5) return Math.min(aCount, bCount);
-    return Math.min(aCount, bCount, (base + Math.min(aCount, bCount) * scale) * dt);
+    return Math.min(aCount, (base + bCount * scale) * dt);
+  }
+
+  function poweredCasualties(realCount, ownPower, enemyPower, base, scale, dt) {
+    realCount = finiteOr(realCount, 0);
+    ownPower = finiteOr(ownPower, 0);
+    enemyPower = finiteOr(enemyPower, 0);
+    if (realCount <= 0 || ownPower <= 0 || enemyPower <= 0) return 0;
+    const lostPower = combatLoss(ownPower, enemyPower, base, scale, dt);
+    return Math.min(realCount, realCount * (lostPower / ownPower));
   }
 
   function occupyCastleFromArmy(army, castle) {
@@ -260,11 +531,14 @@
     castle.owner = army.owner;
     if (previousOwner !== army.owner) {
       recordCapture(army.owner);
+      awardCaptureMerit(army.owner, previousOwner, castle);
       addEvent("capture", army.owner, `${NW.factionResultLabel(army.owner)} 占领了城池 ${castle.id + 1}`);
     }
 
     if (castle.id === army.target.id) {
-      castle.troops = Math.max(0, army.count);
+      syncArmyUnits(army);
+      castle.units = NW.normalizeUnits(army.units, army.count, "shield");
+      castle.troops = Math.max(0, finiteOr(army.count, 0));
       army.count = 0;
       army.dead = true;
       army.arrived = true;
@@ -273,11 +547,12 @@
     }
 
     const reserve = Math.min(
-      army.count,
-      Math.max(1, Math.ceil(army.count * CONFIG.transitGarrisonRatio))
+      finiteOr(army.count, 0),
+      Math.max(1, Math.ceil(finiteOr(army.count, 0) * finiteOr(CONFIG.transitGarrisonRatio, 0.25)))
     );
+    const reserveUnits = NW.takeUnits(army, reserve);
     castle.troops = reserve;
-    army.count -= reserve;
+    castle.units = NW.normalizeUnits(reserveUnits, reserve, "shield");
     army.siegeCastleId = null;
     army.nodeReached = null;
     army.hold = CONFIG.skirmishHold * 0.5;
@@ -294,7 +569,7 @@
 
     if (sameTeam(castle.owner, army.owner)) {
       if (castle.id === army.target.id) {
-        castle.troops += army.count;
+        NW.addUnits(castle, army.units);
         army.count = 0;
         army.dead = true;
         army.arrived = true;
@@ -318,7 +593,7 @@
 
     if (sameTeam(castle.owner, army.owner)) {
       if (castle.id === army.target.id) {
-        castle.troops += army.count;
+        castle.troops = finiteOr(castle.troops, 0) + finiteOr(army.count, 0);
         army.count = 0;
         army.dead = true;
         army.arrived = true;
@@ -329,21 +604,26 @@
       return;
     }
 
-    if (castle.troops < 0.5) {
+    if (finiteOr(castle.troops, 0) < 0.5) {
       occupyCastleFromArmy(army, castle);
       return;
     }
 
     const defender = castle.owner;
     const site = castle.special ? CONFIG.specialSites[castle.special] : null;
-    const defense = site ? site.defense : 0;
-    const loss = combatLoss(army.count, castle.troops, CONFIG.siegeBaseDps, CONFIG.siegeScaleDps, dt);
-    army.count -= loss;
-    castle.troops -= loss * (1 - defense);
-    recordLoss(army.owner, loss);
-    recordKill(defender, loss);
-    recordLoss(defender, loss * (1 - defense));
-    recordKill(army.owner, loss * (1 - defense));
+    const defense = site ? finiteOr(site.defense, 0) : 0;
+    syncArmyUnits(army);
+    syncCastleUnits(castle);
+    const armyPower = NW.unitPower(army.units, "castle", castle.units);
+    const castlePower = NW.unitPower(castle.units, "castle", army.units);
+    const armyLoss = poweredCasualties(army.count, armyPower, castlePower, CONFIG.siegeBaseDps, CONFIG.siegeScaleDps, dt);
+    const castleLoss = poweredCasualties(castle.troops, castlePower, armyPower, CONFIG.siegeBaseDps, CONFIG.siegeScaleDps, dt) * (1 - defense);
+    NW.removeUnits(army, armyLoss);
+    NW.removeUnits(castle, castleLoss);
+    recordLoss(army.owner, armyLoss);
+    recordKill(defender, armyLoss);
+    recordLoss(defender, castleLoss);
+    recordKill(army.owner, castleLoss);
     army.hold = CONFIG.skirmishHold;
 
     if (game.simRng() < 0.45) {
@@ -357,11 +637,11 @@
       army.count = 0;
       army.dead = true;
       army.siegeCastleId = null;
-      castle.troops = Math.max(0, castle.troops);
+      castle.troops = Math.max(0, finiteOr(castle.troops, 0));
       return;
     }
 
-    if (castle.troops < 0.5) {
+    if (finiteOr(castle.troops, 0) < 0.5) {
       castle.troops = 0;
       occupyCastleFromArmy(army, castle);
     }
@@ -467,15 +747,20 @@
     for (const z of game.battleZones) {
       const members = [];
       const totals = new Map();
+      const unitTotals = new Map();
 
       eachNearbyArmy(spatial, z.x, z.y, r, (armyIndex) => {
         const a = game.armies[armyIndex];
-        if (a.dead || a.arrived || a.count < 0.5) return;
+        if (!validArmy(a) || a.arrived) return;
         const dx = a.x - z.x;
         const dy = a.y - z.y;
         if (dx * dx + dy * dy > r2) return;
         members.push(a);
-        totals.set(a.owner, (totals.get(a.owner) || 0) + a.count);
+        totals.set(a.owner, (totals.get(a.owner) || 0) + finiteOr(a.count, 0));
+        const bucket = unitTotals.get(a.owner) || { shield: 0, cavalry: 0, archer: 0 };
+        syncArmyUnits(a);
+        for (const key of NW.UNIT_KEYS) bucket[key] += finiteOr(a.units[key], 0);
+        unitTotals.set(a.owner, bucket);
       });
 
       if (totals.size < 2) {
@@ -500,18 +785,30 @@
 
       z.ttl = CONFIG.battleZoneTtl;
       for (const a of members) {
+        syncArmyUnits(a);
         let enemyTotal = 0;
+        let enemyPower = 0;
+        const enemyPowers = new Map();
+        const enemyUnits = { shield: 0, cavalry: 0, archer: 0 };
         totals.forEach((total, owner) => {
-          if (!sameTeam(owner, a.owner)) enemyTotal += total;
+          if (!sameTeam(owner, a.owner)) {
+            enemyTotal += total;
+            const ownerUnits = unitTotals.get(owner) || { shield: 0, cavalry: 0, archer: 0 };
+            for (const key of NW.UNIT_KEYS) enemyUnits[key] += finiteOr(ownerUnits[key], 0);
+            const power = NW.unitPower(ownerUnits, "field", a.units);
+            enemyPowers.set(owner, power);
+            enemyPower += power;
+          }
         });
-        if (enemyTotal <= 0) continue;
-        const loss = combatLoss(a.count, enemyTotal, CONFIG.skirmishBaseDps, CONFIG.skirmishScaleDps, dt);
-        a.count -= loss;
+        if (!Number.isFinite(enemyTotal) || enemyTotal <= 0) continue;
+        const ownPower = NW.unitPower(a.units, "field", enemyUnits);
+        const loss = poweredCasualties(a.count, ownPower, enemyPower, CONFIG.skirmishBaseDps, CONFIG.skirmishScaleDps, dt);
+        NW.removeUnits(a, loss);
         recordLoss(a.owner, loss);
-        totals.forEach((total, owner) => {
-          if (!sameTeam(owner, a.owner) && enemyTotal > 0) recordKill(owner, loss * (total / enemyTotal));
+        enemyPowers.forEach((power, owner) => {
+          if (enemyPower > 0) recordKill(owner, loss * finiteOr(power / enemyPower, 0));
         });
-        a.hold = Math.max(a.hold, CONFIG.skirmishHold);
+        a.hold = Math.max(finiteOr(a.hold, 0), finiteOr(CONFIG.skirmishHold, 0.34));
         if (a.count < 0.5) a.dead = true;
       }
 
@@ -551,12 +848,20 @@
         continue;
       }
 
-      const total = existing.count + army.count;
+      const total = finiteOr(existing.count, 0) + finiteOr(army.count, 0);
+      if (!Number.isFinite(total) || total <= 0) {
+        army.dead = true;
+        NW.releaseArmy(army);
+        continue;
+      }
       existing.x = (existing.x * existing.count + army.x * army.count) / total;
       existing.y = (existing.y * existing.count + army.y * army.count) / total;
+      existing.units = NW.normalizeUnits(existing.units, existing.count, "shield");
+      army.units = NW.normalizeUnits(army.units, army.count, "shield");
+      for (const key of NW.UNIT_KEYS) existing.units[key] += finiteOr(army.units[key], 0);
       existing.count = total;
-      existing.hold = Math.max(existing.hold, army.hold);
-      existing.lane = (existing.lane + army.lane) * 0.5;
+      existing.hold = Math.max(finiteOr(existing.hold, 0), finiteOr(army.hold, 0));
+      existing.lane = (finiteOr(existing.lane, 0) + finiteOr(army.lane, 0)) * 0.5;
       army.dead = true;
       NW.releaseArmy(army);
     }
@@ -571,9 +876,20 @@
   }
 
   function update(dt) {
+    if (!Number.isFinite(dt) || dt <= 0) return;
+    sanitizeSimulationState();
+    if (game.deployPathCache) game.deployPathCache.clear();
     game.elapsed += dt;
 
+    const besiegedCastles = new Set();
+    for (const a of game.armies) {
+      if (!validArmy(a) || a.siegeCastleId === null || a.siegeCastleId === undefined) continue;
+      const castle = game.castles[a.siegeCastleId];
+      if (castle && !sameTeam(castle.owner, a.owner)) besiegedCastles.add(castle.id);
+    }
+
     for (const c of game.castles) {
+      if (besiegedCastles.has(c.id)) continue;
       const before = c.troops;
       c.produce(dt);
       addStat(c.owner, "produced", c.troops - before);
@@ -583,6 +899,7 @@
     for (let i = game.dispatches.length - 1; i >= 0; i--) {
       if (game.dispatches[i].update(dt)) game.dispatches.splice(i, 1);
     }
+    sanitizeSimulationState();
 
     for (const a of game.armies) resolveCastleSiege(a, dt);
     for (const a of game.armies) a.update(dt);
@@ -593,7 +910,7 @@
     let write = 0;
     for (let read = 0; read < game.armies.length; read++) {
       const a = game.armies[read];
-      if (a.dead || a.count < 0.5) {
+      if (!validArmy(a)) {
         NW.releaseArmy(a);
         continue;
       }
@@ -605,37 +922,62 @@
       game.armies[write++] = a;
     }
     game.armies.length = write;
+    sanitizeSimulationState();
 
     game.aiTimer -= dt;
+    game.aiOverflowTimer -= dt;
+    if (game.aiOverflowTimer <= 0) {
+      const p = aiDifficultyParams();
+      const strategies = game.settings.aiStrategies || {};
+      for (const f of activeFactions()) {
+        if (!isAiFaction(f)) continue;
+        const strategy = strategies[f] || "strategic";
+        const runner = NW.ai && NW.ai[strategy];
+        if (runner && runner.fastRun) {
+          runner.fastRun(f, p);
+          continue;
+        }
+        if (strategy === "commander" && NW.runCommanderOverflow) {
+          NW.runCommanderOverflow(f, p);
+        }
+        if (strategy === "commander" && NW.runCommanderExpansion) {
+          NW.runCommanderExpansion(f, p);
+        }
+      }
+      game.aiOverflowTimer = CONFIG.aiCommanderOverflowInterval || 0.65;
+    }
+
     if (game.aiTimer <= 0) {
-      const p = CONFIG.difficulty[game.settings.difficulty];
+      const p = aiDifficultyParams();
       for (const f of activeFactions()) {
         if (isAiFaction(f)) autoUpgrade(f, p);
         if (isAiFaction(f)) NW.runAI(f, p);
       }
       game.aiTimer = p.minInterval + game.simRng() * (p.maxInterval - p.minInterval);
     }
+    sanitizeSimulationState();
 
     checkVictory();
     updateStatsPeaks();
   }
 
   function upgradeCost(castle) {
-    if (!castle || castle.level >= 3) return Infinity;
-    const base = CONFIG.castleUpgradeCosts[castle.level + 1] || Infinity;
-    const site = castle.special ? CONFIG.specialSites[castle.special] : null;
-    return Math.ceil(base * (1 - (site && site.upgradeDiscount ? site.upgradeDiscount : 0)));
+    if (!castle || castle.level >= (CONFIG.maxCastleLevel || 4)) return Infinity;
+    return CONFIG.castleUpgradeMeritCost || 3000;
   }
 
   function canUpgradeCastle(castle, faction) {
-    if (!castle || castle.owner !== faction || castle.level >= 3) return false;
-    return castle.troops >= upgradeCost(castle);
+    if (!castle || castle.owner !== faction || castle.level >= (CONFIG.maxCastleLevel || 4)) return false;
+    const cost = upgradeCost(castle);
+    return Number.isFinite(cost) && finiteOr(statFor(faction).merit, 0) >= cost;
   }
 
   function upgradeCastle(castle, faction) {
     if (!canUpgradeCastle(castle, faction)) return false;
     const cost = upgradeCost(castle);
-    castle.troops -= cost;
+    if (!Number.isFinite(cost)) return false;
+    const stats = statFor(faction);
+    stats.merit = Math.max(0, finiteOr(stats.merit, 0) - cost);
     castle.level++;
     addStat(faction, "upgrades", 1);
     addEvent("upgrade", faction, `${NW.factionResultLabel(faction)} 将城池 ${castle.id + 1} 升到 ${castle.level} 级`);
@@ -649,17 +991,25 @@
       if (c.owner === "neutral" || c.special !== "shrine") continue;
       for (const id of c.adj) {
         const target = game.castles[id];
-        if (!target || target.owner !== c.owner || target.troops >= target.maxTroops) continue;
-        const before = target.troops;
-        target.troops = Math.min(target.maxTroops, target.troops + site.aura * dt);
+        const cap = finiteOr(target && target.productionCap, 40);
+        if (!target || target.owner !== c.owner || finiteOr(target.troops, 0) >= cap) continue;
+        const before = finiteOr(target.troops, 0);
+        const gain = Math.min(cap - before, finiteOr(site.aura, 0) * dt);
+        const mix = NW.normalizeMix(target.productionMix);
+        NW.addUnits(target, {
+          shield: gain * mix.shield,
+          cavalry: gain * mix.cavalry,
+          archer: gain * mix.archer,
+        });
         addStat(target.owner, "produced", target.troops - before);
       }
     }
   }
 
   function autoUpgrade(faction, params) {
+    void params;
     const candidates = game.castles
-      .filter((c) => c.owner === faction && c.level < 3)
+      .filter((c) => c.owner === faction && c.level < (CONFIG.maxCastleLevel || 4))
       .sort((a, b) => {
         const av = (a.special ? 60 : 0) + a.adj.size * 12 + a.troops;
         const bv = (b.special ? 60 : 0) + b.adj.size * 12 + b.troops;
@@ -667,8 +1017,7 @@
       });
 
     for (const c of candidates) {
-      const cost = upgradeCost(c);
-      if (c.troops >= cost + CONFIG.aiUpgradeReserve) {
+      if (canUpgradeCastle(c, faction)) {
         upgradeCastle(c, faction);
         return true;
       }
@@ -724,9 +1073,9 @@
     }
 
     const viewerFaction = humanFactions()[0];
-    for (const c of game.castles) c._vis = c.owner === viewerFaction;
+    for (const c of game.castles) c._vis = sameTeam(c.owner, viewerFaction);
     for (const c of game.castles) {
-      if (c.owner !== viewerFaction) continue;
+      if (!sameTeam(c.owner, viewerFaction)) continue;
       for (const id of c.adj) game.castles[id]._vis = true;
       if (c.special === "watch") {
         for (const id of c.adj) {
@@ -740,10 +1089,10 @@
     let castles = 0;
     let troops = 0;
     for (const c of game.castles) {
-      if (c.owner === faction) { castles++; troops += c.troops; }
+      if (c.owner === faction) { castles++; troops += finiteOr(c.troops, 0); }
     }
-    for (const a of game.armies) if (a.owner === faction) troops += a.count;
-    for (const d of game.dispatches) if (d.owner === faction) troops += d.remaining;
+    for (const a of game.armies) if (a.owner === faction) troops += finiteOr(a.count, 0);
+    for (const d of game.dispatches) if (d.owner === faction) troops += finiteOr(d.remaining, 0);
     return { castles, troops: Math.floor(troops) };
   }
 
@@ -751,11 +1100,11 @@
     let troops = 0;
     for (const a of game.armies) {
       if (!target || !a.target || a.dead || a.arrived) continue;
-      if (a.target.id === target.id && (owner === undefined || a.owner === owner)) troops += a.count;
+      if (a.target.id === target.id && (owner === undefined || a.owner === owner)) troops += finiteOr(a.count, 0);
     }
     for (const d of game.dispatches) {
       if (!target || !d.target) continue;
-      if (d.target.id === target.id && (owner === undefined || d.owner === owner)) troops += d.remaining;
+      if (d.target.id === target.id && (owner === undefined || d.owner === owner)) troops += finiteOr(d.remaining, 0);
     }
     return troops;
   }
@@ -764,11 +1113,11 @@
     let troops = 0;
     for (const a of game.armies) {
       if (!target || !a.target || a.dead || a.arrived) continue;
-      if (a.target.id === target.id && !sameTeam(a.owner, faction)) troops += a.count;
+      if (a.target.id === target.id && !sameTeam(a.owner, faction)) troops += finiteOr(a.count, 0);
     }
     for (const d of game.dispatches) {
       if (!target || !d.target) continue;
-      if (d.target.id === target.id && !sameTeam(d.owner, faction)) troops += d.remaining;
+      if (d.target.id === target.id && !sameTeam(d.owner, faction)) troops += finiteOr(d.remaining, 0);
     }
     return troops;
   }
@@ -798,9 +1147,13 @@
   NW.hasHumanFactions = hasHumanFactions;
   NW.humanFactions = humanFactions;
   NW.viewerSeesFullMap = viewerSeesFullMap;
+  NW.aiDifficultyParams = aiDifficultyParams;
   NW.inView = inView;
+  NW.adjacentDeployPath = adjacentDeployPath;
+  NW.deployPath = deployPath;
   NW.canAttack = canAttack;
   NW.sendArmy = sendArmy;
+  NW.gatherToCastle = gatherToCastle;
   NW.attemptSend = attemptSend;
   NW.update = update;
   NW.setPaused = setPaused;

@@ -14,6 +14,7 @@
     pathCache: new Map(),
     pathPointCache: new Map(),
     pathDistanceCache: new Map(),
+    deployPathCache: new Map(),
     terrain: null,
     selected: null,
     selectedGroup: [],
@@ -24,6 +25,7 @@
     status: "menu",
     previousStatus: "menu",
     aiTimer: 3,
+    aiOverflowTimer: 0.65,
     elapsed: 0,
     now: 0,
     settings: {
@@ -45,6 +47,15 @@
     winner: null,
     winnerTeam: null,
     hasStarted: false,
+    camera: {
+      x: 0,
+      y: 0,
+      zoom: 1,
+      minZoom: 1,
+      maxZoom: 2.8,
+    },
+    cameraDrag: { active: false, sx: 0, sy: 0, x: 0, y: 0 },
+    minimap: { x: 0, y: 0, w: 0, h: 0 },
   };
 
   NW.game = game;
